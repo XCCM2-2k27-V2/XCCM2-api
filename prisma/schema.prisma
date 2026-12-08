@@ -65,6 +65,7 @@ model User {
   
   // Relations Devoirs et Annonces
   assignment_submissions AssignmentSubmission[]
+  learning_activities    LearningActivity[]
   announcements          Announcement[]         @relation("AnnouncementAuthor")
   announcement_comments  AnnouncementComment[]
   notifications          Notification[]
@@ -445,6 +446,10 @@ model Classroom {
   projects      ClassroomProject[]
   assignments   Assignment[]
   announcements Announcement[]
+  activities    LearningActivity[]
+
+  // Seuil de réussite en % du barème (null = 50 % par défaut)
+  pass_threshold Int?
   @@index([teacher_id])
   @@map("classrooms")
 }
@@ -494,6 +499,7 @@ model Assignment {
   type            String    @default("TEXT") // TEXT, FILE
   attachment_url  String?
   attachment_name String?
+  max_points      Float? // Barème du devoir (null = 20)
   created_at      DateTime  @default(now())
   updated_at      DateTime  @updatedAt
 
@@ -679,4 +685,39 @@ model ProjectRevision {
   @@index([project_id])
   @@index([creator_id])
   @@map("project_revisions")
+}
+
+// ═══════ SUIVI ET ANALYSE DES APPRENTISSAGES (P6) ═══════
+// Journal de lecture des étudiants dans le lecteur de classe.
+// Les exercices et devoirs ne sont pas dupliqués ici : ils sont datés
+// dans Submission et AssignmentSubmission.
+enum ActivityType {
+  DOCUMENT_OPEN // ouverture d'un cours de la classe
+  NOTION_READ // lecture d'une notion
+}
+
+model LearningActivity {
+  id         String       @id @default(auto()) @map("_id") @db.ObjectId
+  visit_id   String       @unique // identifiant de visite généré par le lecteur (mise à jour par heartbeat)
+  type       ActivityType
+  started_at DateTime     @default(now())
+  last_seen  DateTime     @default(now()) // dernier signal reçu
+  duration_s Int          @default(0) // temps actif en secondes, plafonné côté serveur
+
+  student_id   String    @db.ObjectId
+  student      User      @relation(fields: [student_id], references: [user_id], onDelete: Cascade)
+  classroom_id String    @db.ObjectId
+  classroom    Classroom @relation(fields: [classroom_id], references: [id], onDelete: Cascade)
+
+  doc_id     String  @db.ObjectId // version publiée lue par la classe
+  project_id String  @db.ObjectId
+  // Granules dénormalisés pour filtrer sans reparcourir l'arbre du projet
+  part_id    String? @db.ObjectId
+  chapter_id String? @db.ObjectId
+  notion_id  String? @db.ObjectId
+
+  @@index([classroom_id, started_at]) // évolution de la classe
+  @@index([student_id, classroom_id, started_at]) // fiche étudiant
+  @@index([notion_id]) // notions les plus lues
+  @@map("learning_activities")
 }
