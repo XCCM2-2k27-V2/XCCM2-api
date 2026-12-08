@@ -214,6 +214,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
             data: {
                 ...(validatedData.name && { name: validatedData.name }),
                 ...(validatedData.description !== undefined && { description: validatedData.description }),
+                ...(validatedData.pass_threshold !== undefined && { pass_threshold: validatedData.pass_threshold }),
             }
         });
 

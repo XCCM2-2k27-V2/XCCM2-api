@@ -9,6 +9,8 @@ import type { NotionInfo } from "./notion-mastery";
 
 export interface ClassAnalyticsData {
     teacherId: string;
+    /** passThreshold : valeur réglée sur la classe (null = 50 % par défaut). */
+    classroom: { name: string; passThreshold: number | null };
     input: ClassAnalyticsInput;
     /** Notions des cours de la classe, dans l'ordre du cours. */
     notionInfos: NotionInfo[];
@@ -20,6 +22,7 @@ export async function loadClassAnalyticsData(classId: string): Promise<ClassAnal
     const classroom = await prisma.classroom.findUnique({
         where: { id: classId },
         select: {
+            name: true,
             teacher_id: true,
             pass_threshold: true,
             enrollments: {
@@ -147,6 +150,7 @@ export async function loadClassAnalyticsData(classId: string): Promise<ClassAnal
 
     return {
         teacherId: classroom.teacher_id,
+        classroom: { name: classroom.name, passThreshold: classroom.pass_threshold },
         input: {
             enrollments: classroom.enrollments,
             exercises,
