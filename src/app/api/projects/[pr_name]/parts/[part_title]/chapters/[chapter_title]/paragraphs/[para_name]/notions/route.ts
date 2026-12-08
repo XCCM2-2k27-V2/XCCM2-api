@@ -166,6 +166,7 @@ import {
 import { ZodError } from "zod";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
+import { indexNotionSafe } from "@/lib/ai/retrieval";
 
 type RouteParams = {
     params: Promise<{
@@ -318,6 +319,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 owner_id: userId,
             },
         });
+        // 🔎 Indexer la notion pour la recherche de l'assistant IA
+        await indexNotionSafe(notion.notion_id);
 
         // 📡 Broadcast temps réel
         await realtimeService.broadcastStructureChange(

@@ -235,7 +235,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
             );
         }
 
-        // 5️⃣ Appel du service de chatbot (Hugging Face)
+        // 5️⃣ Appel du service de chatbot (modèle configuré via lib/ai/provider)
         console.log(
             "[notion-rephrase] Reformulation demandée pour:",
             notion_name,

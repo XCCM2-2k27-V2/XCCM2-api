@@ -138,6 +138,7 @@ function getCorsHeaders(request: NextRequest) {
     const headers: Record<string, string> = {
         "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-Requested-With, Accept",
+        "Access-Control-Expose-Headers": "X-Sources, X-Refused",
     };
 
     if (isAllowedOrigin && requestOrigin) {
