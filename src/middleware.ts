@@ -173,6 +173,7 @@ const PUBLIC_ROUTES: string[] = [
     // Other public routes
     "/auth",
     "/api/health",
+    "/api/cron/",                  // Tâches planifiées (auth via CRON_SECRET dans la route)
     "/api/docs",
     "/docs",
     "/api/documents",           // Bibliothèque publique (GET liste + GET par ID)

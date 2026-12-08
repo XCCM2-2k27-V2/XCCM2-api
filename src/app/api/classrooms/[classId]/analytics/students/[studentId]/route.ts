@@ -61,7 +61,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
         });
         if (!detail) return notFoundResponse("Étudiant non inscrit dans cette classe");
 
-        return successResponse("Fiche étudiant générée", detail);
+        return successResponse("Fiche étudiant générée", { classroom: data.classroom, ...detail });
     } catch (error) {
         console.error("Erreur fiche étudiant:", error);
         return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);

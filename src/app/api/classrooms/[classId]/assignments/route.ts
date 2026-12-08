@@ -173,10 +173,15 @@ export async function POST(
             return forbiddenResponse("Seul le professeur peut créer des devoirs");
 
         const body = await request.json();
-        const { title, description, due_date, type, attachment_url, attachment_name } = body;
+        const { title, description, due_date, type, attachment_url, attachment_name, max_points } = body;
 
         if (!title || title.trim().length < 3) {
             return errorResponse("Le titre du devoir doit contenir au moins 3 caractères");
+        }
+        // Barème (« noté sur ») : facultatif, 20 par défaut dans les calculs
+        const maxPoints = max_points === undefined || max_points === null || max_points === "" ? null : Number(max_points);
+        if (maxPoints !== null && (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > 1000)) {
+            return errorResponse("Le barème doit être compris entre 1 et 1000 points");
         }
 
         const assignment = await prisma.assignment.create({
@@ -187,6 +192,7 @@ export async function POST(
                 type: type === "FILE" ? "FILE" : "TEXT",
                 attachment_url: attachment_url || null,
                 attachment_name: attachment_name || null,
+                max_points: maxPoints,
                 classroom_id: classId,
             },
             include: {

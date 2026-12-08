@@ -73,7 +73,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
             analytics.insights.splice(lastWarning + 1, 0, notionAlert);
         }
 
-        return successResponse("Analytics générées", { ...analytics, trends, notions });
+        return successResponse("Analytics générées", { classroom: data.classroom, ...analytics, trends, notions });
     } catch (error) {
         console.error("Erreur analytics:", error);
         return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);

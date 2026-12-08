@@ -83,6 +83,7 @@
  *         description: Exercice non trouvé
  */
 import { NextRequest } from "next/server";
+import { exerciseSettingsSchema } from "@/utils/validation";
 import prisma from "@/lib/prisma";
 import {
     successResponse,
@@ -165,7 +166,13 @@ export async function PUT(request: NextRequest, context: RouteParams) {
         const dataToUpdate: any = {};
         if (body.title) dataToUpdate.title = body.title;
         if (body.parameters) dataToUpdate.parameters = body.parameters;
-        if (body.settings !== undefined) dataToUpdate.settings = body.settings;
+        if (body.settings !== undefined) {
+            const settings = exerciseSettingsSchema.safeParse(body.settings);
+            if (!settings.success) {
+                return errorResponse(settings.error.issues[0]?.message ?? "Réglages invalides", undefined, 400);
+            }
+            dataToUpdate.settings = settings.data;
+        }
 
         const updatedExercise = await prisma.exercise.update({
             where: { id: exerciseId },
