@@ -10,6 +10,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { indexProjectSafe } from "@/lib/ai/retrieval";
 import { cacheService } from "@/services/cache-service";
 import {
     successResponse,
@@ -192,6 +193,9 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 language: snapshot.project.language ?? undefined,
             },
         });
+
+        // 🔎 Réindexer le contenu restauré pour l'assistant IA
+        await indexProjectSafe(project.pr_id);
 
         // ── Étape 4 : Invalider le cache de structure ──
         await cacheService.del(`project:structure:${pr_name}:${userId}`);

@@ -7,7 +7,7 @@ import {
   sanitizeContextContent,
   formatPassagesForPrompt,
 } from '@/lib/ai/prompts';
-import { lookupCourse, toSources } from '@/lib/ai/course-access';
+import { lookupCourse, lastUserQuestions, toSources } from '@/lib/ai/course-access';
 
 export const maxDuration = 60;
 
@@ -78,10 +78,9 @@ export async function POST(req: Request) {
     }
 
     // --- Recherche dans le cours ---
-    const lastUserMessage: string =
-      [...coreMessages].reverse().find((m: { role: string }) => m.role === 'user')?.content ?? '';
+    const { question: lastUserMessage, previous: previousUserMessage } = lastUserQuestions(coreMessages);
     const isReader = typeof context?.docId === 'string' && context.docId.length > 0;
-    const lookup = await lookupCourse(userId, context, lastUserMessage);
+    const lookup = await lookupCourse(userId, context, lastUserMessage, previousUserMessage);
 
     if (isReader && !lookup.failed) {
       if (!lookup.scope) {

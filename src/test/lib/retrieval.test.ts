@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
-    notion: { findUnique: vi.fn() },
+    notion: { findUnique: vi.fn(), findMany: vi.fn() },
     coursePassage: {
         findFirst: vi.fn(),
         deleteMany: vi.fn(),
@@ -21,6 +21,8 @@ import {
     indexNotion,
     removeNotionIndex,
     indexNotionSafe,
+    indexParagraphSafe,
+    indexProjectSafe,
 } from "@/lib/ai/retrieval";
 
 beforeEach(() => {
@@ -82,6 +84,22 @@ describe("extractKeywords", () => {
     it("garde au plus 8 mots-clés", () => {
         const q = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
         expect(extractKeywords(q)).toHaveLength(8);
+    });
+
+    it("ne garde aucun mot-clé dans les relances de conversation (jamais refusées)", () => {
+        for (const q of [
+            "Je ne comprends pas",
+            "Et pourquoi ?",
+            "Tu peux me donner un exemple ?",
+            "Peux-tu reformuler plus simplement ?",
+            "Je n'ai pas compris, explique encore",
+        ]) {
+            expect(extractKeywords(q)).toEqual([]);
+        }
+    });
+
+    it("garde le sujet d'une relance qui en contient un", () => {
+        expect(extractKeywords("Donne un exemple de pile")).toEqual(["pile"]);
     });
 
     it("renvoie une liste vide quand il ne reste que des mots vides ou courts", () => {
@@ -208,6 +226,50 @@ describe("indexNotionSafe", () => {
         prismaMock.notion.findUnique.mockRejectedValue(new Error("db down"));
         await expect(indexNotionSafe("n1")).resolves.toBeUndefined();
         expect(spy).toHaveBeenCalled();
+        spy.mockRestore();
+    });
+});
+
+describe("indexParagraphSafe", () => {
+    it("réindexe chaque notion du paragraphe", async () => {
+        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }, { notion_id: "n2" }]);
+        prismaMock.notion.findUnique.mockResolvedValue(notionFixture("<p>Texte</p>"));
+        await indexParagraphSafe("para1");
+        expect(prismaMock.notion.findMany).toHaveBeenCalledWith({
+            where: { parent_para: "para1" },
+            select: { notion_id: true },
+        });
+        expect(prismaMock.notion.findUnique).toHaveBeenCalledTimes(2);
+    });
+
+    it("n'interrompt pas l'appelant en cas d'erreur", async () => {
+        const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+        prismaMock.notion.findMany.mockRejectedValue(new Error("db down"));
+        await expect(indexParagraphSafe("para1")).resolves.toBeUndefined();
+        spy.mockRestore();
+    });
+});
+
+describe("indexProjectSafe", () => {
+    it("réindexe les notions du projet et retire les passages des notions disparues", async () => {
+        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }, { notion_id: "n2" }]);
+        prismaMock.notion.findUnique.mockResolvedValue(notionFixture("<p>Texte</p>"));
+        await indexProjectSafe("proj1");
+
+        expect(prismaMock.notion.findMany).toHaveBeenCalledWith({
+            where: { paragraph: { chapter: { part: { parent_pr: "proj1" } } } },
+            select: { notion_id: true },
+        });
+        expect(prismaMock.notion.findUnique).toHaveBeenCalledTimes(2);
+        expect(prismaMock.coursePassage.deleteMany).toHaveBeenCalledWith({
+            where: { project_id: "proj1", notion_id: { notIn: ["n1", "n2"] } },
+        });
+    });
+
+    it("n'interrompt pas l'appelant en cas d'erreur", async () => {
+        const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+        prismaMock.notion.findMany.mockRejectedValue(new Error("db down"));
+        await expect(indexProjectSafe("proj1")).resolves.toBeUndefined();
         spy.mockRestore();
     });
 });

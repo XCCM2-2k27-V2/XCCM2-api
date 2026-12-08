@@ -15,6 +15,7 @@ import {
   serverErrorResponse,
 } from '@/utils/api-response';
 import { htmlToYdocBuffer, isEmptyEditorHtml, isYdocBufferEmpty } from '@/lib/ydoc-seed';
+import { indexProjectSafe } from '@/lib/ai/retrieval';
 
 type RouteParams = { params: Promise<{ pr_name: string }> };
 
@@ -267,6 +268,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
       stats,
     });
     await cacheService.invalidateProjectStructure(pr_name);
+    // 🔎 Indexer les notions créées ou complétées pour la recherche de l'assistant IA
+    await indexProjectSafe(project.pr_id);
 
     return successResponse('Structure importée avec succès', { stats }, 201);
   } catch (error) {

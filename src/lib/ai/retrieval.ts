@@ -100,7 +100,18 @@ const STOP_WORDS = new Set([
   'dans', 'pour', 'sur', 'par', 'au', 'aux', 'ce', 'ces', 'cette', 'quoi', 'comment',
   'quel', 'quelle', 'quels', 'quelles', 'pas', 'son', 'sa', 'ses', 'avec', 'sans', 'sont',
   'merci', 'bonjour', 'salut', 'bonsoir', 'oui', 'non', 'ok', 'daccord', 'svp', 'stp',
-  'peux', 'veux', 'pouvez', 'voudrais', 'explique', 'expliquer', 'dis', 'dites', 
+  'peux', 'veux', 'pouvez', 'voudrais', 'explique', 'expliquer', 'dis', 'dites',
+  // Mots des questions de relance (« je ne comprends pas », « donne un exemple »…) :
+  // sans eux, ces messages ne contiennent aucun mot-clé et ne sont jamais refusés.
+  'peut', 'faut', 'veut', 'dire', 'faire', 'fait', 'mais', 'donc', 'alors', 'aussi', 'encore',
+  'plus', 'moins', 'tres', 'bien', 'mieux', 'comme', 'tout', 'tous', 'toute', 'toutes',
+  'cela', 'ceci', 'rien', 'elle', 'elles', 'ils', 'nous', 'vous', 'moi', 'toi', 'lui', 'leur',
+  'pourquoi', 'comprends', 'comprend', 'comprendre', 'compris', 'pige',
+  'exemple', 'exemples', 'donne', 'donner', 'donnez', 'autre', 'autres',
+  'reformule', 'reformuler', 'reformulez', 'simplement', 'simple', 'clairement', 'clair',
+  'resume', 'resumer', 'resumez', 'detail', 'details', 'detaille', 'detailler', 'developpe',
+  'explication', 'explications', 'expliques', 'expliquez', 'signifie',
+  'aide', 'aider', 'aidez', 'besoin', 'question', 'questions', 'reponse', 'repondre',
 ]);
 
 export function extractKeywords(question: string): string[] {
@@ -144,5 +155,41 @@ export async function indexNotionSafe(notionId: string): Promise<void> {
     await indexNotion(notionId);
   } catch (e) {
     console.error('[index] indexNotion a échoué pour', notionId, e);
+  }
+}
+
+/**
+ * Réindexe les notions d'un paragraphe : à appeler quand le paragraphe est renommé,
+ * car son nom est stocké dans les passages (et cité comme source).
+ */
+export async function indexParagraphSafe(paraId: string): Promise<void> {
+  try {
+    const notions = await prisma.notion.findMany({
+      where: { parent_para: paraId },
+      select: { notion_id: true },
+    });
+    for (const n of notions) await indexNotionSafe(n.notion_id);
+  } catch (e) {
+    console.error('[index] indexParagraph a échoué pour', paraId, e);
+  }
+}
+
+/**
+ * Réindexe tout un projet (import en masse, agent, restauration, modèle) et retire
+ * les passages des notions qui n'existent plus. Les notions inchangées sont ignorées
+ * grâce au hash, donc l'appel reste peu coûteux.
+ */
+export async function indexProjectSafe(projectId: string): Promise<void> {
+  try {
+    const notions = await prisma.notion.findMany({
+      where: { paragraph: { chapter: { part: { parent_pr: projectId } } } },
+      select: { notion_id: true },
+    });
+    for (const n of notions) await indexNotionSafe(n.notion_id);
+    await prisma.coursePassage.deleteMany({
+      where: { project_id: projectId, notion_id: { notIn: notions.map((n) => n.notion_id) } },
+    });
+  } catch (e) {
+    console.error('[index] indexProject a échoué pour', projectId, e);
   }
 }

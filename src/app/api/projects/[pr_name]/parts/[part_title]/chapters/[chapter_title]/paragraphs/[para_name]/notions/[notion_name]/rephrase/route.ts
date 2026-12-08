@@ -147,10 +147,10 @@ type RouteParams = {
  * }
  */
 const rephraseNotionSchema = z.object({
-    style: z
-        .string()
-        .min(1, "Le style de reformulation est requis")
-        .max(50, "Le style de reformulation est trop long"),
+    // Styles fermés : un style libre servait de consigne arbitraire envoyée au modèle
+    style: z.enum(["simple", "formal", "french", "english", "summary", "detailed"], {
+        message: "Style de reformulation inconnu",
+    }),
     previewOnly: z
         .boolean()
         .default(true)
@@ -159,6 +159,7 @@ const rephraseNotionSchema = z.object({
         ),
     content: z
         .string()
+        .max(50000, "Contenu trop long pour être reformulé")
         .optional()
         .describe("Contenu optionnel à reformuler (si différent de celui en base)"),
 });
@@ -187,45 +188,46 @@ export async function POST(request: NextRequest, context: RouteParams) {
         const para_name = decodeURIComponent(encodedParaName);
         const notion_name = decodeURIComponent(encodedNotionName);
 
-        // ... (Vérification hiérarchie - inchangé jusqu'à validation body)
-        // Note: On vérifie l'existence de la notion pour l'URL, mais on utilisera le contenu du body si présent
-
         // 4️⃣ Validation du body avec Zod
         const body = await request.json().catch(() => ({}));
         const validated = rephraseNotionSchema.parse(body);
 
-        // Récupérer le contenu à reformuler : soit du body, soit de la base
-        let contentToRephrase = validated.content;
+        // Contrôle d'accès TOUJOURS fait, même quand le contenu vient du body :
+        // sans lui, n'importe quel compte pouvait utiliser le modèle sur un texte libre.
+        // Propriétaire ou collaborateur ayant accepté l'invitation (comme les autres routes de notion).
+        const project = await prisma.project.findFirst({
+            where: {
+                pr_name,
+                OR: [
+                    { owner_id: userId },
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } },
+                ],
+            },
+        });
+        if (!project) return notFoundResponse("Projet non trouvé");
 
-        // Si pas de contenu dans le body, on va le chercher en base
-        if (!contentToRephrase) {
-            const project = await prisma.project.findUnique({
-                where: { pr_name_owner_id: { pr_name, owner_id: userId } },
-            });
-            if (!project) return notFoundResponse("Projet non trouvé");
+        const part = await prisma.part.findUnique({
+            where: { part_title_parent_pr: { part_title, parent_pr: project.pr_id } },
+        });
+        if (!part) return notFoundResponse("Partie non trouvée");
 
-            const part = await prisma.part.findUnique({
-                where: { part_title_parent_pr: { part_title, parent_pr: project.pr_id } },
-            });
-            if (!part) return notFoundResponse("Partie non trouvée");
+        const chapter = await prisma.chapter.findUnique({
+            where: { parent_part_chapter_title: { chapter_title, parent_part: part.part_id } },
+        });
+        if (!chapter) return notFoundResponse("Chapitre non trouvé");
 
-            const chapter = await prisma.chapter.findUnique({
-                where: { parent_part_chapter_title: { chapter_title, parent_part: part.part_id } },
-            });
-            if (!chapter) return notFoundResponse("Chapitre non trouvé");
+        const paragraph = await prisma.paragraph.findUnique({
+            where: { parent_chapter_para_name: { para_name, parent_chapter: chapter.chapter_id } },
+        });
+        if (!paragraph) return notFoundResponse("Paragraphe non trouvé");
 
-            const paragraph = await prisma.paragraph.findUnique({
-                where: { parent_chapter_para_name: { para_name, parent_chapter: chapter.chapter_id } },
-            });
-            if (!paragraph) return notFoundResponse("Paragraphe non trouvé");
+        const notion = await prisma.notion.findUnique({
+            where: { parent_para_notion_name: { notion_name, parent_para: paragraph.para_id } },
+        });
+        if (!notion) return notFoundResponse("Notion non trouvée");
 
-            const notion = await prisma.notion.findUnique({
-                where: { parent_para_notion_name: { notion_name, parent_para: paragraph.para_id } },
-            });
-            if (!notion) return notFoundResponse("Notion non trouvée");
-
-            contentToRephrase = notion.notion_content;
-        }
+        // Contenu à reformuler : la sélection ou le contenu local envoyés, sinon celui en base
+        const contentToRephrase = validated.content || notion.notion_content;
 
         if (!contentToRephrase || !contentToRephrase.trim()) {
             return errorResponse(
