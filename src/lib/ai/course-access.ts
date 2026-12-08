@@ -77,16 +77,33 @@ export async function resolveAiScope(
   return project ? { projectId: project.pr_id, mode: 'author' } : null;
 }
 
+/**
+ * Dernière question de l'utilisateur et celle d'avant, pour relire une relance
+ * (« et sa complexité ? ») avec le sujet de la question précédente.
+ */
+export function lastUserQuestions(
+  messages: { role: string; content: string }[]
+): { question: string; previous: string } {
+  const asked = messages.filter((m) => m.role === 'user').map((m) => m.content ?? '');
+  return { question: asked[asked.length - 1] ?? '', previous: asked[asked.length - 2] ?? '' };
+}
+
 export async function lookupCourse(
   userId: string | null,
   context: Record<string, unknown> | undefined,
-  question: string
+  question: string,
+  previousQuestion = ''
 ): Promise<CourseLookup> {
   const hasKeywords = extractKeywords(question).length > 0;
   try {
     const scope = await resolveAiScope(userId, context);
     if (!scope || !hasKeywords) return { scope, hasKeywords, passages: [], failed: false };
-    const passages = await searchPassages(scope.projectId, question, 4);
+    let passages = await searchPassages(scope.projectId, question, 4);
+    // Relance sans passage : on cherche avec la question précédente (la nouvelle en premier,
+    // car extractKeywords ne garde que les 8 premiers mots-clés).
+    if (passages.length === 0 && previousQuestion.trim()) {
+      passages = await searchPassages(scope.projectId, `${question}\n${previousQuestion}`, 4);
+    }
     return { scope, hasKeywords, passages, failed: false };
   } catch (e) {
     console.error('[ai] recherche dans le cours impossible', e);

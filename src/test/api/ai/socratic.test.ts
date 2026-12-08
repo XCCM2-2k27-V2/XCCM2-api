@@ -169,6 +169,31 @@ describe("POST /api/ai/socratic", () => {
             failed: false,
         });
         await POST(makeRequest(readerContext, "Explique la chlorophylle"));
-        expect(mockLookupCourse).toHaveBeenCalledWith("user-1", readerContext, "Explique la chlorophylle");
+        expect(mockLookupCourse).toHaveBeenCalledWith("user-1", readerContext, "Explique la chlorophylle", "");
+    });
+
+    it("transmet aussi la question précédente pour relire une relance", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: { projectId: "p1", mode: "reader" },
+            hasKeywords: true,
+            passages: [PASSAGE],
+            failed: false,
+        });
+        const req = new Request("http://localhost:3000/api/ai/socratic", {
+            method: "POST",
+            body: JSON.stringify({
+                messages: [
+                    { role: "user", content: "Explique la photosynthèse" },
+                    { role: "assistant", content: "Que sais-tu déjà ?" },
+                    { role: "user", content: "Et son rendement ?" },
+                ],
+                context: readerContext,
+            }),
+            headers: { "Content-Type": "application/json", "x-user-id": "user-1" },
+        });
+        await POST(req);
+        expect(mockLookupCourse).toHaveBeenCalledWith(
+            "user-1", readerContext, "Et son rendement ?", "Explique la photosynthèse"
+        );
     });
 });
