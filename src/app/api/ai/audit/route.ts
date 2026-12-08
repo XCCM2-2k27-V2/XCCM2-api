@@ -41,7 +41,7 @@
  */
 import { NextRequest } from "next/server";
 import { generateText } from "ai";
-import { mistral } from "@ai-sdk/mistral";
+import { getModel, isAiConfigured } from '@/lib/ai/provider';
 import { successResponse, serverErrorResponse, errorResponse } from "@/utils/api-response";
 import { verifyToken } from "@/lib/auth";
 
@@ -68,7 +68,7 @@ CONTEXTE DU COURS :
 ` : '';
 
         // ✅ Vérification de la clé API Mistral
-        if (!process.env.MISTRAL_API_KEY) {
+        if (!isAiConfigured()) {
             console.warn("[Audit AI] MISTRAL_API_KEY missing, returning mock response");
             return successResponse("⚠️ Mode Démo - Socrate AI", {
                 clarityScore: 85,
@@ -120,7 +120,7 @@ FORMAT JSON STRICT (sans markdown, sans backticks) :
         console.log("[Audit AI] Calling Mistral API...");
 
         const { text: rawContent } = await generateText({
-            model: mistral('mistral-medium-latest'),
+            model: getModel(),
             system: systemPrompt,
             prompt: `Voici le contenu pédagogique à auditer :\n---\n${content.substring(0, 8000)}\n---\nGénère l'audit JSON complet maintenant.`,
             temperature: 0.2,
@@ -133,10 +133,10 @@ FORMAT JSON STRICT (sans markdown, sans backticks) :
         try {
             // Robust JSON extraction (handle markdown backticks if model adds them)
             const cleanJson = rawContent
-              .replace(/```json/g, '')
-              .replace(/```/g, '')
-              .trim();
-            
+                .replace(/```json/g, '')
+                .replace(/```/g, '')
+                .trim();
+
             const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
             const finalJson = jsonMatch ? jsonMatch[0] : cleanJson;
             auditResult = JSON.parse(finalJson);

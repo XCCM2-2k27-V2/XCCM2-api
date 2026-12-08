@@ -4,7 +4,7 @@
  */
 
 import { generateText } from 'ai';
-import { mistral } from '@ai-sdk/mistral';
+import { getModel } from '@/lib/ai/provider';
 
 /**
  * Styles supportés par le service de reformulation.
@@ -118,17 +118,17 @@ export async function rephraseNotion(
         console.log("[chatbot] RephraseNotion called with style:", options.style);
 
         const { text } = await generateText({
-            model: mistral('mistral-small-latest'), // Small is fast and sufficient for rephrasing
+            model: getModel('fast'), // Small is fast and sufficient for rephrasing
             system: system,
             prompt: user,
             temperature: 0.4,
-            maxTokens: 1000,
+            maxOutputTokens: 1000,
         });
 
         const trimmedText = text.trim();
 
         if (!trimmedText) {
-            throw new Error("Empty response from Mistral AI");
+            throw new Error("Empty response from the model");
         }
 
         return trimmedText;

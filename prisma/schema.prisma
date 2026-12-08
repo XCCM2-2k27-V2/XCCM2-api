@@ -39,8 +39,8 @@ model User {
 
   // Relation inverse : un utilisateur peut avoir plusieurs projets
   projects            Project[]
-  receivedInvitations Invitation[] @relation("GuestInvitations")
-  sentInvitations     Invitation[] @relation("HostInvitations")
+  receivedInvitations Invitation[]  @relation("GuestInvitations")
+  sentInvitations     Invitation[]  @relation("HostInvitations")
   likes               Like[]
   project_likes       ProjectLike[]
   views               View[]
@@ -62,7 +62,7 @@ model User {
   enrollments       Enrollment[] @relation("StudentEnrollments")
   created_exercises Exercise[]   @relation("CreatedExercises")
   submissions       Submission[] @relation("StudentSubmissions")
-  
+
   // Relations Devoirs et Annonces
   assignment_submissions AssignmentSubmission[]
   learning_activities    LearningActivity[]
@@ -71,8 +71,8 @@ model User {
   notifications          Notification[]
 
   // Versioning
-  created_revisions  ProjectRevision[] @relation("CreatedRevisions")
-  granule_revisions  GranuleRevision[] @relation("GranuleRevisionAuthor")
+  created_revisions ProjectRevision[] @relation("CreatedRevisions")
+  granule_revisions GranuleRevision[] @relation("GranuleRevisionAuthor")
 
   // Préférences et réglages (JSON flexible)
   settings Json?
@@ -261,6 +261,7 @@ model Notion {
 
   // Historique collaboratif
   revisions GranuleRevision[]
+  passages  CoursePassage[]
 
   //Contraintes d'unicité
   @@unique([parent_para, notion_name])
@@ -386,6 +387,7 @@ model Template {
 
   // Métadonnées
   usage_count Int @default(0) // Nombre de fois utilisé
+
   @@index([creator_id])
   @@map("templates")
 }
@@ -403,6 +405,7 @@ model VaultItem {
 
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id], onDelete: Cascade)
+
   @@index([owner_id])
   @@map("vault_items")
 }
@@ -422,6 +425,7 @@ model MarketplaceItem {
 
   seller_id String @db.ObjectId
   seller    User   @relation(fields: [seller_id], references: [user_id], onDelete: Cascade)
+
   @@index([seller_id])
   @@index([published_at])
   @@index([type, published_at])
@@ -450,6 +454,7 @@ model Classroom {
 
   // Seuil de réussite en % du barème (null = 50 % par défaut)
   pass_threshold Int?
+
   @@index([teacher_id])
   @@map("classrooms")
 }
@@ -506,24 +511,24 @@ model Assignment {
   classroom_id String    @db.ObjectId
   classroom    Classroom @relation(fields: [classroom_id], references: [id], onDelete: Cascade)
 
-  submissions  AssignmentSubmission[]
+  submissions AssignmentSubmission[]
 
   @@index([classroom_id])
   @@map("assignments")
 }
 
 model AssignmentSubmission {
-  id            String   @id @default(auto()) @map("_id") @db.ObjectId
-  content       String   // Texte ou URL Cloudinary
-  score         Float?
-  feedback      String?
-  submitted_at  DateTime @default(now())
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  content      String // Texte ou URL Cloudinary
+  score        Float?
+  feedback     String?
+  submitted_at DateTime @default(now())
 
   assignment_id String     @db.ObjectId
   assignment    Assignment @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
 
-  student_id    String @db.ObjectId
-  student       User   @relation(fields: [student_id], references: [user_id], onDelete: Cascade)
+  student_id String @db.ObjectId
+  student    User   @relation(fields: [student_id], references: [user_id], onDelete: Cascade)
 
   @@unique([assignment_id, student_id])
   @@index([assignment_id])
@@ -532,18 +537,18 @@ model AssignmentSubmission {
 }
 
 model Announcement {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  content      String
-  created_at   DateTime @default(now())
-  updated_at   DateTime @updatedAt
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  content    String
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
 
   classroom_id String    @db.ObjectId
   classroom    Classroom @relation(fields: [classroom_id], references: [id], onDelete: Cascade)
 
-  author_id    String @db.ObjectId
-  author       User   @relation("AnnouncementAuthor", fields: [author_id], references: [user_id], onDelete: Cascade)
+  author_id String @db.ObjectId
+  author    User   @relation("AnnouncementAuthor", fields: [author_id], references: [user_id], onDelete: Cascade)
 
-  comments     AnnouncementComment[]
+  comments AnnouncementComment[]
 
   @@index([classroom_id])
   @@index([author_id])
@@ -551,15 +556,15 @@ model Announcement {
 }
 
 model AnnouncementComment {
-  id              String   @id @default(auto()) @map("_id") @db.ObjectId
-  content         String
-  created_at      DateTime @default(now())
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  content    String
+  created_at DateTime @default(now())
 
   announcement_id String       @db.ObjectId
   announcement    Announcement @relation(fields: [announcement_id], references: [id], onDelete: Cascade)
 
-  author_id       String @db.ObjectId
-  author          User   @relation(fields: [author_id], references: [user_id], onDelete: Cascade)
+  author_id String @db.ObjectId
+  author    User   @relation(fields: [author_id], references: [user_id], onDelete: Cascade)
 
   @@index([announcement_id])
   @@index([author_id])
@@ -568,14 +573,14 @@ model AnnouncementComment {
 
 model Notification {
   id         String   @id @default(auto()) @map("_id") @db.ObjectId
-  type       String   // NEW_ASSIGNMENT, COURSE_UPDATE, NEW_ANNOUNCEMENT, PROJECT_INVITATION
+  type       String // NEW_ASSIGNMENT, COURSE_UPDATE, NEW_ANNOUNCEMENT, PROJECT_INVITATION
   message    String
   link       String?
   is_read    Boolean  @default(false)
   created_at DateTime @default(now())
 
-  user_id    String @db.ObjectId
-  user       User   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  user_id String @db.ObjectId
+  user    User   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
   @@index([user_id])
   @@index([is_read])
@@ -616,6 +621,7 @@ model Exercise {
   creator    User   @relation("CreatedExercises", fields: [creator_id], references: [user_id])
 
   submissions Submission[]
+
   @@index([project_id])
   @@index([part_id])
   @@index([chapter_id])
@@ -638,6 +644,7 @@ model Submission {
 
   exercise_id String   @db.ObjectId
   exercise    Exercise @relation(fields: [exercise_id], references: [id], onDelete: Cascade)
+
   @@index([student_id])
   @@index([exercise_id])
   @@map("submissions")
@@ -648,8 +655,8 @@ model Submission {
 // Suivi collaboratif des modifications par notion (git blame / git diff)
 model GranuleRevision {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
-  content_before String   // HTML avant la modification
-  content_after  String   // HTML après la modification
+  content_before String // HTML avant la modification
+  content_after  String // HTML après la modification
   created_at     DateTime @default(now())
 
   notion_id String @db.ObjectId
@@ -669,10 +676,10 @@ model GranuleRevision {
 }
 
 model ProjectRevision {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  label        String?  // Nom optionnel donné par l'auteur ex: "Avant refonte Partie 2"
-  snapshot     Json     // Arbre complet: { project, structure (parts->chapters->paras->notions) }
-  created_at   DateTime @default(now())
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  label      String? // Nom optionnel donné par l'auteur ex: "Avant refonte Partie 2"
+  snapshot   Json // Arbre complet: { project, structure (parts->chapters->paras->notions) }
+  created_at DateTime @default(now())
 
   // Clé étrangère vers le projet
   project_id String  @db.ObjectId
@@ -720,4 +727,23 @@ model LearningActivity {
   @@index([student_id, classroom_id, started_at]) // fiche étudiant
   @@index([notion_id]) // notions les plus lues
   @@map("learning_activities")
+}
+
+model CoursePassage {
+  passage_id   String   @id @default(auto()) @map("_id") @db.ObjectId
+  project_id   String   @db.ObjectId
+  notion_id    String   @db.ObjectId
+  notion_name  String
+  para_name    String
+  position     Int
+  text         String
+  text_norm    String // pour les textes en minuscules 
+  content_hash String
+  updated_at   DateTime @updatedAt
+
+  notion Notion @relation(fields: [notion_id], references: [notion_id], onDelete: Cascade)
+
+  @@index([project_id])
+  @@index([notion_id])
+  @@map("course_passages")
 }
