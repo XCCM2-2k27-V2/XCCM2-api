@@ -1,8 +1,9 @@
 import redis from '@/lib/redis';
 
 /**
- * Service de gestion du cache Redis
- * Note: Upstash REST SDK gère la sérialisation automatiquement
+ * Service de gestion du cache Redis.
+ * Le client (ioredis, voir lib/redis.ts) ne stocke que du texte : les valeurs
+ * sont donc écrites en JSON et relues avec JSON.parse.
  */
 class CacheService {
     /**
@@ -11,9 +12,8 @@ class CacheService {
     async get<T>(key: string): Promise<T | null> {
         try {
             const data = await redis.get(key);
-            if (!data) return null;
-            // Upstash désérialise automatiquement, pas besoin de JSON.parse
-            return data as T;
+            if (data === null || data === undefined) return null;
+            return JSON.parse(data) as T;
         } catch (error) {
             console.error(`Error getting cache key ${key}:`, error);
             return null;
@@ -28,8 +28,8 @@ class CacheService {
      */
     async set(key: string, value: any, ttl: number = 3600): Promise<void> {
         try {
-            // Upstash sérialise automatiquement, pas besoin de JSON.stringify
-            await redis.set(key, value, 'EX', ttl);
+            if (value === undefined) return;
+            await redis.set(key, JSON.stringify(value), 'EX', ttl);
         } catch (error) {
             console.error(`Error setting cache key ${key}:`, error);
         }
