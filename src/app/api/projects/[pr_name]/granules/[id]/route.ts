@@ -6,10 +6,12 @@
  *
  * Graphe de connaissances : GET renvoie les mentions d'une notion, PATCH
  * resynchronise ses liens à l'enregistrement du contenu, DELETE signale les
- * mentions que la suppression rend rompues.
+ * mentions que la suppression rend rompues, POST restaure un granule supprimé
+ * avec ses identifiants (annulation) : les mentions vers lui redeviennent valides.
  */
 
 import { NextRequest } from "next/server";
+import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
@@ -24,6 +26,10 @@ import {
     renumberChaptersAfterDelete,
     renumberParagraphsAfterDelete,
     renumberNotionsAfterDelete,
+    renumberPartsAfterUpdate,
+    renumberChaptersAfterUpdate,
+    renumberParagraphsAfterUpdate,
+    renumberNotionsAfterUpdate,
 } from "@/utils/granule-helpers";
 import {
     htmlToYdocBuffer,
@@ -470,5 +476,258 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
     } catch (error) {
         console.error("[granules/DELETE] Error:", error);
         return serverErrorResponse("Erreur lors de la suppression", error instanceof Error ? error.message : undefined);
+    }
+}
+
+// ─── Restauration (annulation d'une suppression) ─────────────────────────────
+
+const objectId = z.string().regex(OBJECT_ID, "Identifiant invalide");
+const position = z.number().int().min(1);
+
+const notionTree = z.object({
+    notion_id: objectId,
+    notion_name: z.string().min(1),
+    notion_number: position,
+    notion_content: z.string().default(""),
+});
+const paragraphTree = z.object({
+    para_id: objectId,
+    para_name: z.string().min(1),
+    para_number: position,
+    para_intro: z.string().nullish(),
+    notions: z.array(notionTree).default([]),
+});
+const chapterTree = z.object({
+    chapter_id: objectId,
+    chapter_title: z.string().min(1),
+    chapter_number: position,
+    chapter_intro: z.string().nullish(),
+    paragraphs: z.array(paragraphTree).default([]),
+});
+const partTree = z.object({
+    part_id: objectId,
+    part_title: z.string().min(1),
+    part_number: position,
+    part_intro: z.string().nullish(),
+    chapters: z.array(chapterTree).default([]),
+});
+
+/** Le granule tel que la structure l'a renvoyé (les champs inconnus sont ignorés). */
+const restoreSchema = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("part"), granule: partTree.extend({ parent_pr: objectId }) }),
+    z.object({ type: z.literal("chapter"), granule: chapterTree.extend({ parent_part: objectId }) }),
+    z.object({ type: z.literal("paragraph"), granule: paragraphTree.extend({ parent_chapter: objectId }) }),
+    z.object({ type: z.literal("notion"), granule: notionTree.extend({ parent_para: objectId }) }),
+]);
+
+type NotionTree = z.infer<typeof notionTree>;
+type ParagraphTree = z.infer<typeof paragraphTree>;
+type ChapterTree = z.infer<typeof chapterTree>;
+type PartTree = z.infer<typeof partTree>;
+type RestoreRequest = z.infer<typeof restoreSchema>;
+
+// Données de création imbriquées, identifiants d'origine conservés
+const ownedBy = (userId: string) => ({ connect: { user_id: userId } });
+const notionData = (n: NotionTree, userId: string) => ({
+    notion_id: n.notion_id, notion_name: n.notion_name, notion_number: n.notion_number,
+    notion_content: n.notion_content, owner: ownedBy(userId),
+});
+const paragraphData = (p: ParagraphTree, userId: string) => ({
+    para_id: p.para_id, para_name: p.para_name, para_number: p.para_number, para_intro: p.para_intro ?? null,
+    owner: ownedBy(userId), notions: { create: p.notions.map((n) => notionData(n, userId)) },
+});
+const chapterData = (c: ChapterTree, userId: string) => ({
+    chapter_id: c.chapter_id, chapter_title: c.chapter_title, chapter_number: c.chapter_number,
+    chapter_intro: c.chapter_intro ?? null, owner: ownedBy(userId),
+    paragraphs: { create: c.paragraphs.map((p) => paragraphData(p, userId)) },
+});
+const partData = (p: PartTree, userId: string) => ({
+    part_id: p.part_id, part_title: p.part_title, part_number: p.part_number, part_intro: p.part_intro ?? null,
+    owner: ownedBy(userId), chapters: { create: p.chapters.map((c) => chapterData(c, userId)) },
+});
+
+/** Notions contenues dans le granule restauré (pour reconstruire l'index des mentions). */
+function notionsInTree(req: RestoreRequest): NotionTree[] {
+    const ofParagraph = (p: ParagraphTree) => p.notions;
+    const ofChapter = (c: ChapterTree) => c.paragraphs.flatMap(ofParagraph);
+    switch (req.type) {
+        case "part": return req.granule.chapters.flatMap(ofChapter);
+        case "chapter": return ofChapter(req.granule);
+        case "paragraph": return ofParagraph(req.granule);
+        case "notion": return [req.granule];
+    }
+}
+
+/** Identifiant du granule racine de la restauration. */
+function rootIdOf(req: RestoreRequest): string {
+    switch (req.type) {
+        case "part": return req.granule.part_id;
+        case "chapter": return req.granule.chapter_id;
+        case "paragraph": return req.granule.para_id;
+        case "notion": return req.granule.notion_id;
+    }
+}
+
+// Plus grand entier MongoDB : insérer à la position n revient à déplacer
+// un élément « depuis après le dernier » vers n (décale les suivants de +1).
+const AFTER_LAST = 2_147_483_647;
+
+/** Opérations de restauration propres à chaque type de granule. */
+function restorePlan(req: RestoreRequest, userId: string) {
+    switch (req.type) {
+        case "part": {
+            const g = req.granule;
+            return {
+                parentId: g.parent_pr, number: g.part_number,
+                sameName: () => prisma.part.findFirst({ where: { parent_pr: g.parent_pr, part_title: g.part_title } }),
+                shift: () => renumberPartsAfterUpdate(g.parent_pr, AFTER_LAST, g.part_number, g.part_id),
+                unshift: () => renumberPartsAfterDelete(g.parent_pr, g.part_number),
+                create: () => prisma.part.create({
+                    data: { ...partData(g, userId), project: { connect: { pr_id: g.parent_pr } } },
+                }),
+            };
+        }
+        case "chapter": {
+            const g = req.granule;
+            return {
+                parentId: g.parent_part, number: g.chapter_number,
+                sameName: () => prisma.chapter.findFirst({ where: { parent_part: g.parent_part, chapter_title: g.chapter_title } }),
+                shift: () => renumberChaptersAfterUpdate(g.parent_part, AFTER_LAST, g.chapter_number, g.chapter_id),
+                unshift: () => renumberChaptersAfterDelete(g.parent_part, g.chapter_number),
+                create: () => prisma.chapter.create({
+                    data: { ...chapterData(g, userId), part: { connect: { part_id: g.parent_part } } },
+                }),
+            };
+        }
+        case "paragraph": {
+            const g = req.granule;
+            return {
+                parentId: g.parent_chapter, number: g.para_number,
+                sameName: () => prisma.paragraph.findFirst({ where: { parent_chapter: g.parent_chapter, para_name: g.para_name } }),
+                shift: () => renumberParagraphsAfterUpdate(g.parent_chapter, AFTER_LAST, g.para_number, g.para_id),
+                unshift: () => renumberParagraphsAfterDelete(g.parent_chapter, g.para_number),
+                create: () => prisma.paragraph.create({
+                    data: { ...paragraphData(g, userId), chapter: { connect: { chapter_id: g.parent_chapter } } },
+                }),
+            };
+        }
+        case "notion": {
+            const g = req.granule;
+            return {
+                parentId: g.parent_para, number: g.notion_number,
+                sameName: () => prisma.notion.findFirst({ where: { parent_para: g.parent_para, notion_name: g.notion_name } }),
+                shift: () => renumberNotionsAfterUpdate(g.parent_para, AFTER_LAST, g.notion_number, g.notion_id),
+                unshift: () => renumberNotionsAfterDelete(g.parent_para, g.notion_number),
+                create: () => prisma.notion.create({
+                    data: { ...notionData(g, userId), paragraph: { connect: { para_id: g.parent_para } } },
+                }),
+            };
+        }
+    }
+}
+
+const PARENT_TYPE = { chapter: "part", paragraph: "chapter", notion: "paragraph" } as const;
+
+/** Projet du parent s'il fait partie des projets accessibles, sinon null. */
+async function accessibleParentProject(
+    type: RestoreRequest["type"], parentId: string, projectIds: string[],
+): Promise<string | null> {
+    if (type === "part") return projectIds.includes(parentId) ? parentId : null;
+    const parent = await findGranuleById(parentId);
+    if (!parent || parent.type !== PARENT_TYPE[type]) return null;
+    const projectId = await getGranuleProjectId(parent);
+    return projectId && projectIds.includes(projectId) ? projectId : null;
+}
+
+/**
+ * @openapi
+ * /api/projects/{pr_name}/granules/{id}:
+ *   post:
+ *     tags:
+ *       - Projects
+ *     summary: Restaurer un granule supprimé (annulation)
+ *     description: >
+ *       Recrée le granule {id} et toute sa descendance avec leurs identifiants d'origine,
+ *       à sa position (les éléments suivants sont décalés). Les mentions qui le visaient
+ *       redeviennent valides. Corps = { type, granule } où granule est l'objet renvoyé par
+ *       la structure avant la suppression (avec son parent : parent_pr, parent_part,
+ *       parent_chapter ou parent_para).
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       201:
+ *         description: Granule restauré
+ *       404:
+ *         description: Projet ou parent introuvable ou inaccessible
+ *       409:
+ *         description: Identifiant déjà utilisé, ou un élément du même nom existe dans le parent
+ */
+export async function POST(request: NextRequest, context: RouteParams) {
+    try {
+        const userId = request.headers.get("x-user-id");
+        if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+
+        const { pr_name: encodedPrName, id } = await context.params;
+        const pr_name = decodeURIComponent(encodedPrName).trim();
+
+        const parsed = restoreSchema.safeParse(await request.json().catch(() => null));
+        if (!parsed.success) {
+            return errorResponse("Données de restauration invalides", parsed.error.issues.map((i) => i.message).join(", "), 400);
+        }
+        const restore = parsed.data;
+        const plan = restorePlan(restore, userId);
+        if (!OBJECT_ID.test(id) || rootIdOf(restore) !== id) {
+            return errorResponse("Identifiant invalide", undefined, 400);
+        }
+
+        const projects = await prisma.project.findMany({
+            where: {
+                pr_name,
+                OR: [
+                    { owner_id: userId },
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
+                ]
+            },
+            select: { pr_id: true },
+        });
+        if (projects.length === 0) return notFoundResponse("Projet non trouvé");
+
+        const projectId = await accessibleParentProject(restore.type, plan.parentId, projects.map((p) => p.pr_id));
+        if (!projectId) return notFoundResponse("Élément parent non trouvé");
+
+        if (await findGranuleById(id)) return errorResponse("Cet élément existe déjà", undefined, 409);
+        if (await plan.sameName()) {
+            return errorResponse("Un élément portant ce nom existe déjà à cet endroit", undefined, 409);
+        }
+
+        // Libérer la position d'origine, puis recréer (en cas d'échec, refermer le trou)
+        await plan.shift();
+        try {
+            await plan.create();
+        } catch (error) {
+            await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
+            throw error;
+        }
+
+        // Les mentions vers le granule redeviennent valides d'elles-mêmes (la cible n'est
+        // pas une relation) ; celles qu'il contient sont réindexées.
+        for (const notion of notionsInTree(restore)) {
+            try {
+                await syncNotionLinks(notion.notion_id, projectId, notion.notion_content);
+            } catch (err) {
+                console.error("[granules/POST] Liens de mention non synchronisés :", err);
+            }
+        }
+
+        await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
+            type: restore.type, action: 'restored', id
+        });
+        await cacheService.invalidateProjectStructure(pr_name);
+
+        return successResponse(`${restore.type} restauré(e)`, { type: restore.type, id }, 201);
+
+    } catch (error) {
+        console.error("[granules/POST] Error:", error);
+        return serverErrorResponse("Erreur lors de la restauration", error instanceof Error ? error.message : undefined);
     }
 }
