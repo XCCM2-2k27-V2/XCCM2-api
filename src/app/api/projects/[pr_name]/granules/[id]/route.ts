@@ -1,8 +1,12 @@
 /**
- * @fileoverview Route API unifiée pour les opérations PATCH/DELETE par UUID
+ * @fileoverview Route API unifiée pour les opérations GET/PATCH/DELETE par UUID
  * Détecte automatiquement le type de granule et effectue l'opération demandée.
  * 
  * Avantage: Immunisé aux renommages car l'UUID est stable.
+ *
+ * Graphe de connaissances : GET renvoie les mentions d'une notion, PATCH
+ * resynchronise ses liens à l'enregistrement du contenu, DELETE signale les
+ * mentions que la suppression rend rompues.
  */
 
 import { NextRequest } from "next/server";
@@ -27,10 +31,19 @@ import {
     isYdocBufferEmpty,
     hasSubstantialHtml,
 } from "@/lib/ydoc-seed";
+import {
+    syncNotionLinks,
+    getNotionMentions,
+    notionIdsUnderGranule,
+    findMentionsBrokenByDeletion,
+    type BrokenMentionSource,
+} from "@/lib/notion-links";
 
 type RouteParams = {
     params: Promise<{ pr_name: string; id: string }>;
 };
+
+const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 // ✅ Détecte le type de granule à partir de son UUID
 async function findGranuleById(id: string) {
@@ -47,6 +60,123 @@ async function findGranuleById(id: string) {
     if (paragraph) return { type: 'paragraph' as const, data: paragraph };
     if (notion) return { type: 'notion' as const, data: notion };
     return null;
+}
+
+type Granule = NonNullable<Awaited<ReturnType<typeof findGranuleById>>>;
+
+/** Projet auquel appartient réellement un granule, en remontant la hiérarchie. */
+async function getGranuleProjectId(granule: Granule): Promise<string | null> {
+    switch (granule.type) {
+        case 'part':
+            return granule.data.parent_pr;
+        case 'chapter': {
+            const part = await prisma.part.findUnique({
+                where: { part_id: granule.data.parent_part },
+                select: { parent_pr: true },
+            });
+            return part?.parent_pr ?? null;
+        }
+        case 'paragraph': {
+            const chapter = await prisma.chapter.findUnique({
+                where: { chapter_id: granule.data.parent_chapter },
+                select: { part: { select: { parent_pr: true } } },
+            });
+            return chapter?.part?.parent_pr ?? null;
+        }
+        case 'notion': {
+            const paragraph = await prisma.paragraph.findUnique({
+                where: { para_id: granule.data.parent_para },
+                select: { chapter: { select: { part: { select: { parent_pr: true } } } } },
+            });
+            return paragraph?.chapter?.part?.parent_pr ?? null;
+        }
+    }
+}
+
+type GranuleAccess =
+    | { status: "no-project" }
+    | { status: "no-granule" }
+    | { status: "ok"; project: { pr_id: string }; granule: Granule };
+
+/**
+ * Contrôle d'accès commun à GET, PATCH et DELETE : le granule doit exister et
+ * appartenir à un projet nommé `pr_name` dont l'utilisateur est propriétaire ou
+ * invité accepté (plusieurs projets homonymes peuvent être accessibles).
+ * Un granule d'un autre projet est traité comme inexistant, pour ne rien révéler.
+ */
+async function resolveGranuleAccess(pr_name: string, id: string, userId: string): Promise<GranuleAccess> {
+    const projects = await prisma.project.findMany({
+        where: {
+            pr_name,
+            OR: [
+                { owner_id: userId },
+                { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
+            ]
+        },
+        select: { pr_id: true },
+    });
+    if (projects.length === 0) return { status: "no-project" };
+    if (!OBJECT_ID.test(id)) return { status: "no-granule" };
+
+    const granule = await findGranuleById(id);
+    if (!granule) return { status: "no-granule" };
+
+    const granuleProjectId = await getGranuleProjectId(granule);
+    const project = projects.find((p) => p.pr_id === granuleProjectId);
+    return project ? { status: "ok", project, granule } : { status: "no-granule" };
+}
+
+/**
+ * @openapi
+ * /api/projects/{pr_name}/granules/{id}:
+ *   get:
+ *     tags:
+ *       - Projects
+ *     summary: Mentions d'une notion (graphe de connaissances)
+ *     description: Renvoie les notions mentionnées par la notion (avec les mentions rompues) et les notions qui la mentionnent.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: pr_name
+ *         required: true
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         description: Identifiant de la notion (MongoDB ObjectId)
+ *     responses:
+ *       200:
+ *         description: "data = { notion_id, notion_name, mentions: [{ notion_id, notion_name, broken }], mentioned_by: [{ notion_id, notion_name }] }"
+ *       404:
+ *         description: Projet ou notion introuvable
+ */
+export async function GET(request: NextRequest, context: RouteParams) {
+    try {
+        const userId = request.headers.get("x-user-id");
+        if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+
+        const { pr_name: encodedPrName, id } = await context.params;
+        const pr_name = decodeURIComponent(encodedPrName).trim();
+
+        const access = await resolveGranuleAccess(pr_name, id, userId);
+        if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
+        if (access.status === "no-granule" || access.granule.type !== "notion") {
+            return notFoundResponse("Notion non trouvée");
+        }
+        const { project, granule } = access;
+
+        const { mentions, mentioned_by } = await getNotionMentions(id, project.pr_id);
+        return successResponse("Mentions récupérées avec succès", {
+            notion_id: granule.data.notion_id,
+            notion_name: granule.data.notion_name,
+            mentions,
+            mentioned_by,
+        });
+
+    } catch (error) {
+        console.error("[granules/GET] Error:", error);
+        return serverErrorResponse("Erreur lors de la récupération des mentions", error instanceof Error ? error.message : undefined);
+    }
 }
 
 /**
@@ -85,22 +215,11 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         const { pr_name: encodedPrName, id } = await context.params;
         const pr_name = decodeURIComponent(encodedPrName).trim();
 
-        // Vérifier l'accès au projet (même résolution que /structure)
-        const projects = await prisma.project.findMany({
-            where: {
-                pr_name,
-                OR: [
-                    { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
-                ]
-            },
-        });
-        const project = projects.find((p) => p.owner_id === userId) || projects[0];
-        if (!project) return notFoundResponse("Projet non trouvé");
-
-        // Trouver le granule
-        const granule = await findGranuleById(id);
-        if (!granule) return notFoundResponse("Granule non trouvé");
+        // Accès : le granule doit appartenir à un projet accessible de ce nom
+        const access = await resolveGranuleAccess(pr_name, id, userId);
+        if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
+        if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+        const { project, granule } = access;
 
         const body = await request.json();
         // force_ydoc: true → réécrit le CRDT depuis le HTML (restauration de version).
@@ -200,8 +319,14 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     data: notionUpdate,
                 });
 
-                // Historique partagé : project_id = projet réel de la notion (pas un homonyme)
                 if (newContent !== undefined) {
+                    // Le contenu est enregistré : un échec ici ne doit pas faire échouer la sauvegarde
+                    try {
+                        await syncNotionLinks(id, project.pr_id, newContent);
+                    } catch (err) {
+                        console.error("[granule/PATCH] Liens de mention non synchronisés :", err);
+                    }
+
                     const lastRevision = await prisma.granuleRevision.findFirst({
                         where: { notion_id: id },
                         orderBy: { created_at: "desc" },
@@ -215,25 +340,10 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                         || (authorChanged && newContent !== (lastRevision?.content_after ?? null));
 
                     if (shouldRecord) {
-                        const notionProject = await prisma.notion.findUnique({
-                            where: { notion_id: id },
-                            select: {
-                                paragraph: {
-                                    select: {
-                                        chapter: {
-                                            select: { part: { select: { parent_pr: true } } },
-                                        },
-                                    },
-                                },
-                            },
-                        });
-                        const realProjectId =
-                            notionProject?.paragraph?.chapter?.part?.parent_pr ?? project.pr_id;
-
                         prisma.granuleRevision.create({
                             data: {
                                 notion_id:      id,
-                                project_id:     realProjectId,
+                                project_id:     project.pr_id,
                                 author_id:      userId,
                                 content_before: contentBefore ?? '',
                                 content_after:  newContent,
@@ -293,7 +403,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
  *         required: true
  *     responses:
  *       200:
- *         description: Suppression réussie
+ *         description: "Suppression réussie. data.broken_mentions = notions restantes dont des mentions sont désormais rompues : [{ notion_id, notion_name, broken_target_ids }]"
  */
 export async function DELETE(request: NextRequest, context: RouteParams) {
     try {
@@ -303,20 +413,21 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
         const { pr_name: encodedPrName, id } = await context.params;
         const pr_name = decodeURIComponent(encodedPrName).trim();
 
-        // Vérifier l'accès
-        const project = await prisma.project.findFirst({
-            where: {
-                pr_name,
-                OR: [
-                    { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
-                ]
-            },
-        });
-        if (!project) return notFoundResponse("Projet non trouvé");
+        // Accès : le granule doit appartenir à un projet accessible de ce nom
+        const access = await resolveGranuleAccess(pr_name, id, userId);
+        if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
+        if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+        const { project, granule } = access;
 
-        const granule = await findGranuleById(id);
-        if (!granule) return notFoundResponse("Granule non trouvé");
+        // Avant la suppression : notions qui mentionnent ce qui va disparaître.
+        // Simple signalement : un échec ne doit pas empêcher la suppression.
+        let brokenMentions: BrokenMentionSource[] = [];
+        try {
+            const deletedNotionIds = await notionIdsUnderGranule(granule.type, id);
+            brokenMentions = await findMentionsBrokenByDeletion(deletedNotionIds, project.pr_id);
+        } catch (err) {
+            console.error("[granules/DELETE] Mentions rompues non calculées :", err);
+        }
 
         switch (granule.type) {
             case 'part':
@@ -354,7 +465,7 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
         });
         await cacheService.invalidateProjectStructure(pr_name);
 
-        return successResponse(`${granule.type} supprimé(e) avec succès`);
+        return successResponse(`${granule.type} supprimé(e) avec succès`, { broken_mentions: brokenMentions });
 
     } catch (error) {
         console.error("[granules/DELETE] Error:", error);
