@@ -12,6 +12,7 @@ import {
     notFoundResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { getProjectLinks } from "@/lib/notion-links";
 
 type RouteParams = {
     params: Promise<{ pr_name: string }>;
@@ -26,7 +27,7 @@ const CACHE_TTL = 1800; // 30 minutes
  *     tags:
  *       - Projects
  *     summary: Récupérer la structure complète du projet
- *     description: Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel optimisé avec cache Redis.
+ *     description: "Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel optimisé avec cache Redis, ainsi que les mentions entre notions (data.links = [{ source_id, target_id, broken }], broken = notion cible supprimée)."
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -52,7 +53,8 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         // 1. Essayer le cache Redis
         const cachedStructure = await cacheService.get<any>(cacheKey);
-        if (cachedStructure) {
+        // Une structure mise en cache avant l'ajout du graphe (sans `links`) est recalculée
+        if (cachedStructure && Array.isArray(cachedStructure.links)) {
             console.log(`⚡ Cache hit for project structure: ${pr_name}`);
             return successResponse("Structure récupérée avec succès (cache)", cachedStructure);
         }
@@ -107,6 +109,10 @@ export async function GET(request: NextRequest, context: RouteParams) {
             }
         });
 
+        // Graphe de connaissances : mentions entre notions du projet
+        const notionIds = parts.flatMap(p => p.chapters.flatMap(c => c.paragraphs.flatMap(para => para.notions.map(n => n.notion_id))));
+        const links = await getProjectLinks(project.pr_id, notionIds);
+
         const result = {
             project: {
                 pr_id: project.pr_id,
@@ -117,6 +123,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
                 is_published: project.is_published,
             },
             structure: parts,
+            links,
             count: {
                 parts: parts.length,
                 chapters: parts.reduce((sum, p) => sum + p.chapters.length, 0),

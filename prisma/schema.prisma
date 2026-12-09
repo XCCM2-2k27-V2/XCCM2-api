@@ -262,12 +262,33 @@ model Notion {
   // Historique collaboratif
   revisions GranuleRevision[]
 
+  // Graphe de connaissances : mentions faites par cette notion
+  outgoing_links NotionLink[] @relation("NotionLinkSource")
+
   //Contraintes d'unicité
   @@unique([parent_para, notion_name])
   @@unique([parent_para, notion_number])
   @@index([parent_para])
   @@index([owner_id])
   @@map("notions")
+}
+
+/// Mention d'une notion (cible) dans le contenu d'une autre (source) : graphe de connaissances.
+/// Index dérivé du HTML de la source, resynchronisé à chaque enregistrement de son contenu
+/// (PATCH /api/projects/{pr_name}/granules/{id}). La cible n'est volontairement pas une
+/// relation : un lien vers une notion supprimée est conservé pour être signalé comme rompu.
+model NotionLink {
+  link_id    String   @id @default(auto()) @map("_id") @db.ObjectId
+  source_id  String   @db.ObjectId
+  source     Notion   @relation("NotionLinkSource", fields: [source_id], references: [notion_id], onDelete: Cascade)
+  target_id  String   @db.ObjectId
+  project_id String   @db.ObjectId
+  created_at DateTime @default(now())
+
+  @@unique([source_id, target_id])
+  @@index([target_id])
+  @@index([project_id])
+  @@map("notion_links")
 }
 
 // 1. Définition de l'énumération (Note: MongoDB supporte les enums via Prisma)
