@@ -17,6 +17,7 @@ const { mockPrisma, mockCacheService } = vi.hoisted(() => ({
         get: vi.fn(),
         set: vi.fn(),
         del: vi.fn(),
+        invalidateProjectLists: vi.fn(),
     },
 }));
 
@@ -138,10 +139,28 @@ describe("POST /api/projects", () => {
 
         expect(res.status).toBe(201);
         expect(mockPrisma.project.delete).toHaveBeenCalledWith({ where: { pr_id: "old-id" } });
+        expect(mockCacheService.invalidateProjectLists).toHaveBeenCalled();
     });
 
     it("retourne 422 sur erreur de validation Zod", async () => {
         const res = await POST(makePost({ pr_name: "AB" }, { "x-user-id": "user-1" }));
         expect(res.status).toBe(422);
+    });
+
+    it.each(["L’algèbre", "Cours – 1", "C++ avancé", "Œuvre", "« Réseaux » : suite"])(
+        "accepte le nom %s",
+        async (pr_name) => {
+            mockPrisma.project.findUnique.mockResolvedValue(null);
+            mockPrisma.project.create.mockResolvedValue({ pr_id: "p", pr_name, owner_id: "user-1" });
+            const res = await POST(makePost({ pr_name }, { "x-user-id": "user-1" }));
+            expect(res.status).toBe(201);
+        }
+    );
+
+    it.each(["  a  ", "Projet 50%", "<script>", "Projet 🚀"])("refuse le nom %s", async (pr_name) => {
+        const res = await POST(makePost({ pr_name }, { "x-user-id": "user-1" }));
+        expect(res.status).toBe(422);
+        expect((await res.json()).errors.pr_name[0]).toContain("Le nom du projet");
+        expect(mockPrisma.project.create).not.toHaveBeenCalled();
     });
 });
