@@ -6,8 +6,10 @@
  *
  * Graphe de connaissances : GET renvoie les mentions d'une notion, PATCH
  * resynchronise ses liens à l'enregistrement du contenu, DELETE signale les
- * mentions que la suppression rend rompues, POST restaure un granule supprimé
- * avec ses identifiants (annulation) : les mentions vers lui redeviennent valides.
+ * mentions que la suppression rend rompues et garde une copie de l'élément dans la
+ * corbeille, POST le restaure depuis cette copie (annulation) : identifiants,
+ * auteurs, document collaboratif et révisions reviennent, et les mentions vers
+ * lui redeviennent valides.
  */
 
 import { NextRequest } from "next/server";
@@ -44,6 +46,7 @@ import {
     findMentionsBrokenByDeletion,
     type BrokenMentionSource,
 } from "@/lib/notion-links";
+import { moveToTrash, findInTrash, removeFromTrash, purgeExpiredTrash } from "@/lib/granule-trash";
 
 type RouteParams = {
     params: Promise<{ pr_name: string; id: string }>;
@@ -397,7 +400,10 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
  *     tags:
  *       - Projects
  *     summary: Supprimer un granule par UUID
- *     description: Supprime n'importe quel type de granule et renumérote automatiquement ses frères.
+ *     description: >
+ *       Supprime n'importe quel type de granule et renumérote automatiquement ses frères.
+ *       Une copie complète est d'abord gardée dans la corbeille pour l'annulation (POST) ;
+ *       si elle ne peut pas être enregistrée, rien n'est supprimé (500).
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -434,6 +440,12 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
         } catch (err) {
             console.error("[granules/DELETE] Mentions rompues non calculées :", err);
         }
+
+        // Copie pour l'annulation. Sans elle, la suppression serait définitive : un
+        // échec l'empêche donc (erreur 500, rien n'est supprimé).
+        await purgeExpiredTrash().catch((err) =>
+            console.error("[granules/DELETE] Copies expirées non effacées :", err));
+        await moveToTrash({ type: granule.type, id, projectId: project.pr_id, userId });
 
         switch (granule.type) {
             case 'part':
@@ -484,12 +496,25 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
 const objectId = z.string().regex(OBJECT_ID, "Identifiant invalide");
 const position = z.number().int().min(1);
 
+/** Document collaboratif, en base64 dans la copie. */
+const ydoc = z.string().nullish();
+
+const revisionTree = z.object({
+    id: objectId,
+    content_before: z.string(),
+    content_after: z.string(),
+    created_at: z.string().datetime(),
+    author_id: objectId,
+    project_id: objectId,
+});
 const notionTree = z.object({
     notion_id: objectId,
     owner_id: objectId.optional(),
     notion_name: z.string().min(1),
     notion_number: position,
     notion_content: z.string().default(""),
+    notion_ydoc: ydoc,
+    revisions: z.array(revisionTree).default([]),
 });
 const paragraphTree = z.object({
     para_id: objectId,
@@ -497,6 +522,7 @@ const paragraphTree = z.object({
     para_name: z.string().min(1),
     para_number: position,
     para_intro: z.string().nullish(),
+    para_ydoc: ydoc,
     notions: z.array(notionTree).default([]),
 });
 const chapterTree = z.object({
@@ -505,6 +531,7 @@ const chapterTree = z.object({
     chapter_title: z.string().min(1),
     chapter_number: position,
     chapter_intro: z.string().nullish(),
+    chapter_ydoc: ydoc,
     paragraphs: z.array(paragraphTree).default([]),
 });
 const partTree = z.object({
@@ -513,10 +540,11 @@ const partTree = z.object({
     part_title: z.string().min(1),
     part_number: position,
     part_intro: z.string().nullish(),
+    part_ydoc: ydoc,
     chapters: z.array(chapterTree).default([]),
 });
 
-/** Le granule tel que la structure l'a renvoyé (les champs inconnus sont ignorés). */
+/** Le granule tel que la corbeille l'a copié (les champs inconnus sont ignorés). */
 const restoreSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("part"), granule: partTree.extend({ parent_pr: objectId }) }),
     z.object({ type: z.literal("chapter"), granule: chapterTree.extend({ parent_part: objectId }) }),
@@ -524,6 +552,7 @@ const restoreSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("notion"), granule: notionTree.extend({ parent_para: objectId }) }),
 ]);
 
+type RevisionTree = z.infer<typeof revisionTree>;
 type NotionTree = z.infer<typeof notionTree>;
 type ParagraphTree = z.infer<typeof paragraphTree>;
 type ChapterTree = z.infer<typeof chapterTree>;
@@ -535,21 +564,34 @@ type OwnerFor = (originalOwnerId: string | undefined) => string;
 
 // Données de création imbriquées, identifiants d'origine conservés
 const ownedBy = (userId: string) => ({ connect: { user_id: userId } });
+/** Champ document collaboratif à recréer, absent s'il n'y en avait pas. */
+const ydocField = <K extends string>(field: K, base64: string | null | undefined) =>
+    (base64 ? { [field]: new Uint8Array(Buffer.from(base64, "base64")) } : {}) as Partial<Record<K, Uint8Array<ArrayBuffer>>>;
+const revisionData = (r: RevisionTree) => ({
+    id: r.id, content_before: r.content_before, content_after: r.content_after,
+    created_at: new Date(r.created_at),
+    author: { connect: { user_id: r.author_id } },
+    project: { connect: { pr_id: r.project_id } },
+});
 const notionData = (n: NotionTree, ownerFor: OwnerFor) => ({
     notion_id: n.notion_id, notion_name: n.notion_name, notion_number: n.notion_number,
-    notion_content: n.notion_content, owner: ownedBy(ownerFor(n.owner_id)),
+    notion_content: n.notion_content, ...ydocField("notion_ydoc", n.notion_ydoc),
+    owner: ownedBy(ownerFor(n.owner_id)), revisions: { create: n.revisions.map(revisionData) },
 });
 const paragraphData = (p: ParagraphTree, ownerFor: OwnerFor) => ({
     para_id: p.para_id, para_name: p.para_name, para_number: p.para_number, para_intro: p.para_intro ?? null,
+    ...ydocField("para_ydoc", p.para_ydoc),
     owner: ownedBy(ownerFor(p.owner_id)), notions: { create: p.notions.map((n) => notionData(n, ownerFor)) },
 });
 const chapterData = (c: ChapterTree, ownerFor: OwnerFor) => ({
     chapter_id: c.chapter_id, chapter_title: c.chapter_title, chapter_number: c.chapter_number,
-    chapter_intro: c.chapter_intro ?? null, owner: ownedBy(ownerFor(c.owner_id)),
+    chapter_intro: c.chapter_intro ?? null, ...ydocField("chapter_ydoc", c.chapter_ydoc),
+    owner: ownedBy(ownerFor(c.owner_id)),
     paragraphs: { create: c.paragraphs.map((p) => paragraphData(p, ownerFor)) },
 });
 const partData = (p: PartTree, ownerFor: OwnerFor) => ({
     part_id: p.part_id, part_title: p.part_title, part_number: p.part_number, part_intro: p.part_intro ?? null,
+    ...ydocField("part_ydoc", p.part_ydoc),
     owner: ownedBy(ownerFor(p.owner_id)), chapters: { create: p.chapters.map((c) => chapterData(c, ownerFor)) },
 });
 
@@ -688,21 +730,23 @@ async function accessibleParentProject(
  *       - Projects
  *     summary: Restaurer un granule supprimé (annulation)
  *     description: >
- *       Recrée le granule {id} et toute sa descendance avec leurs identifiants d'origine,
- *       à sa position (les éléments suivants sont décalés). Les mentions qui le visaient
- *       redeviennent valides. Chaque élément garde son auteur (owner_id) s'il est encore
- *       membre du projet ; sinon il revient à l'utilisateur qui restaure. Corps = { type, granule } où granule est l'objet renvoyé par
- *       la structure avant la suppression (avec son parent : parent_pr, parent_part,
- *       parent_chapter ou parent_para).
+ *       Recrée le granule {id} et toute sa descendance depuis la copie gardée par DELETE
+ *       (corbeille, 30 jours) : identifiants d'origine, position (les éléments suivants
+ *       sont décalés), documents collaboratifs et révisions des notions. Les mentions qui
+ *       le visaient redeviennent valides. Chaque élément garde son auteur s'il est encore
+ *       membre du projet ; sinon il revient à l'utilisateur qui restaure. Le corps de la
+ *       requête est ignoré : seule la copie du serveur fait foi.
  *     security:
  *       - bearerAuth: []
  *     responses:
  *       201:
  *         description: Granule restauré
  *       404:
- *         description: Projet ou parent introuvable ou inaccessible
+ *         description: Projet ou parent introuvable ou inaccessible, ou aucune suppression à annuler pour {id} dans ce projet
  *       409:
  *         description: Un identifiant (du granule ou de son contenu) est déjà utilisé ou en double, ou un élément du même nom existe dans le parent
+ *       500:
+ *         description: Copie illisible, ou échec de la création
  */
 export async function POST(request: NextRequest, context: RouteParams) {
     try {
@@ -712,19 +756,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
         const { pr_name: encodedPrName, id } = await context.params;
         const pr_name = decodeURIComponent(encodedPrName).trim();
 
-        const parsed = restoreSchema.safeParse(await request.json().catch(() => null));
-        if (!parsed.success) {
-            return errorResponse("Données de restauration invalides", parsed.error.issues.map((i) => i.message).join(", "), 400);
-        }
-        const restore = parsed.data;
-        const plan = restorePlan(restore);
-        if (!OBJECT_ID.test(id) || rootIdOf(restore) !== id) {
-            return errorResponse("Identifiant invalide", undefined, 400);
-        }
-        const ids = idsInTree(restore);
-        if (new Set(ids).size !== ids.length) {
-            return errorResponse("Identifiant en double dans l'élément à restaurer", undefined, 409);
-        }
+        if (!OBJECT_ID.test(id)) return errorResponse("Identifiant invalide", undefined, 400);
 
         const projects = await prisma.project.findMany({
             where: {
@@ -742,8 +774,29 @@ export async function POST(request: NextRequest, context: RouteParams) {
         });
         if (projects.length === 0) return notFoundResponse("Projet non trouvé");
 
-        const projectId = await accessibleParentProject(restore.type, plan.parentId, projects.map((p) => p.pr_id));
+        // Seule la copie gardée à la suppression fait foi (le corps de la requête est
+        // ignoré), et seulement dans son projet : les identifiants d'un élément supprimé
+        // ne peuvent être repris que par sa propre restauration.
+        const trashed = await findInTrash(id);
+        const project = projects.find((p) => p.pr_id === trashed?.project_id);
+        if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
+
+        const parsed = restoreSchema.safeParse({ type: trashed.granule_type, granule: trashed.snapshot });
+        if (!parsed.success || rootIdOf(parsed.data) !== id) {
+            console.error("[granules/POST] Copie illisible :", parsed.error?.issues);
+            return serverErrorResponse("La copie de l'élément supprimé est illisible");
+        }
+        const restore = parsed.data;
+        const plan = restorePlan(restore);
+
+        const projectId = await accessibleParentProject(restore.type, plan.parentId, [project.pr_id]);
         if (!projectId) return notFoundResponse("Élément parent non trouvé");
+
+        // Une copie lue en base n'a pas de doublon ; vérifié quand même avant d'écrire
+        const ids = idsInTree(restore);
+        if (new Set(ids).size !== ids.length) {
+            return errorResponse("Identifiant en double dans l'élément à restaurer", undefined, 409);
+        }
 
         // Tout le contenu, pas seulement la racine : sinon un identifiant déjà pris
         // ferait échouer la création (500) au lieu d'un refus explicite.
@@ -753,7 +806,6 @@ export async function POST(request: NextRequest, context: RouteParams) {
         }
 
         // L'auteur d'origine est gardé s'il est toujours membre du projet ; sinon, qui restaure
-        const project = projects.find((p) => p.pr_id === projectId)!;
         const members = new Set([project.owner_id, ...project.invitations.map((i) => i.guest_id)]);
         const ownerFor: OwnerFor = (originalOwnerId) =>
             originalOwnerId && members.has(originalOwnerId) ? originalOwnerId : userId;
@@ -766,6 +818,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
             await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
             throw error;
         }
+        await removeFromTrash(id).catch((err) =>
+            console.error("[granules/POST] Copie non retirée de la corbeille :", err));
 
         // Les mentions vers le granule redeviennent valides d'elles-mêmes (la cible n'est
         // pas une relation) ; celles qu'il contient sont réindexées.

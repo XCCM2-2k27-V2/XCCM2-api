@@ -2,14 +2,16 @@
  * Restauration d'un granule supprimé (annulation d'une suppression) :
  * POST /api/projects/[pr_name]/granules/[id].
  *
- * Avant : l'annulation recréait l'élément par les routes de création, avec un
- * nouvel identifiant (les mentions vers lui restaient rompues), sans ses enfants,
- * et échouait en 409 car la suppression avait renuméroté les éléments suivants.
+ * La restauration part de la copie que DELETE a gardée dans la corbeille
+ * (src/lib/granule-trash.ts), jamais de ce qu'envoie le navigateur : l'élément
+ * revient à l'identique (identifiants, place, auteurs, document collaboratif,
+ * révisions) et les identifiants d'un élément supprimé ne peuvent être repris
+ * que par sa propre restauration, dans son projet.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-const { mockPrisma, helpers, links, cache } = vi.hoisted(() => {
+const { mockPrisma, helpers, links, cache, trash } = vi.hoisted(() => {
     const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), count: vi.fn() });
     return {
         mockPrisma: {
@@ -29,11 +31,18 @@ const { mockPrisma, helpers, links, cache } = vi.hoisted(() => {
             findMentionsBrokenByDeletion: vi.fn(),
         },
         cache: { invalidateProjectStructure: vi.fn() },
+        trash: {
+            findInTrash: vi.fn(),
+            removeFromTrash: vi.fn(),
+            moveToTrash: vi.fn(),
+            purgeExpiredTrash: vi.fn(),
+        },
     };
 });
 
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
 vi.mock("@/lib/notion-links", () => links);
+vi.mock("@/lib/granule-trash", () => trash);
 vi.mock("@/utils/granule-helpers", () => helpers);
 vi.mock("@/services/cache-service", () => ({ cacheService: cache }));
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));
@@ -53,40 +62,53 @@ const NOTION_2 = "b00000000000000000000005";
 /** Collaborateur (invitation acceptée) du projet, auteur de la notion supprimée. */
 const AUTHOR = "c00000000000000000000001";
 const STRANGER = "c00000000000000000000002";
+const REVISION = "d00000000000000000000001";
 
 const MENTION = `<a data-type="notion-mention" data-reference-id="${NOTION_1}">x</a>`;
 
-/** Notion supprimée telle que l'éditeur l'a gardée pour l'annulation. */
-const NOTION_BACKUP = {
+/** Notion supprimée telle que la corbeille l'a copiée (document collaboratif en base64). */
+const NOTION_SNAPSHOT = {
     notion_id: NOTION, notion_name: "Pile", notion_number: 2, notion_content: "<p>pile</p>",
-    parent_para: PARA, owner_id: USER, notion_ydoc: { type: "Buffer", data: [1, 2] },
+    notion_ydoc: "AQID", parent_para: PARA, owner_id: AUTHOR,
+    revisions: [{
+        id: REVISION, content_before: "<p>p</p>", content_after: "<p>pile</p>",
+        created_at: "2026-12-01T10:00:00.000Z", notion_id: NOTION, project_id: MY_PROJECT, author_id: AUTHOR,
+    }],
 };
 
 /** Partie supprimée avec toute sa descendance. */
-const PART_BACKUP = {
-    part_id: PART, part_title: "Partie 2", part_number: 2, part_intro: "<p>intro</p>", parent_pr: MY_PROJECT,
+const PART_SNAPSHOT = {
+    part_id: PART, part_title: "Partie 2", part_number: 2, part_intro: "<p>intro</p>", part_ydoc: null,
+    parent_pr: MY_PROJECT, owner_id: USER,
     chapters: [{
         chapter_id: CHAPTER, chapter_title: "Chapitre 1", chapter_number: 1, chapter_intro: null, parent_part: PART,
+        owner_id: USER,
         paragraphs: [{
-            para_id: PARAGRAPH, para_name: "Paragraphe 1", para_number: 1, parent_chapter: CHAPTER,
+            para_id: PARAGRAPH, para_name: "Paragraphe 1", para_number: 1, parent_chapter: CHAPTER, owner_id: USER,
             notions: [
-                { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", parent_para: PARAGRAPH },
-                { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, parent_para: PARAGRAPH },
+                { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", parent_para: PARAGRAPH, owner_id: USER, revisions: [] },
+                { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, parent_para: PARAGRAPH, owner_id: USER, revisions: [] },
             ],
         }],
     }],
 };
 
+/** La corbeille contient une copie de l'élément `snapshot`, supprimé du projet `projectId`. */
+function givenTrash(type: string, snapshot: object, projectId = MY_PROJECT) {
+    trash.findInTrash.mockResolvedValue({ granule_type: type, project_id: projectId, snapshot });
+}
+
 /** Le paragraphe parent PARA existe et appartient au projet `projectId`. */
 function givenParentParagraph(projectId: string) {
     mockPrisma.paragraph.findUnique.mockImplementation(({ where }: { where: { para_id: string } }) =>
-        Promise.resolve(where.para_id === PARA ? { para_id: PARA, parent_chapter: "c00000000000000000000001" } : null));
+        Promise.resolve(where.para_id === PARA ? { para_id: PARA, parent_chapter: "c00000000000000000000009" } : null));
     // Remontée paragraphe → chapitre → partie → projet
     mockPrisma.chapter.findUnique.mockImplementation(({ select }: { select?: object }) =>
         Promise.resolve(select ? { part: { parent_pr: projectId } } : null));
 }
 
-function post(body: object, id = NOTION) {
+/** Le navigateur envoie toujours sa propre copie : elle doit être ignorée. */
+function post(id = NOTION, body: object = { type: "notion", granule: { notion_name: "envoyé par le navigateur" } }) {
     return POST(
         new NextRequest(`http://localhost:3001/api/projects/demo/granules/${id}`, {
             method: "POST",
@@ -108,13 +130,18 @@ beforeEach(() => {
         mockPrisma[model].create.mockResolvedValue({});
         mockPrisma[model].count.mockResolvedValue(0);
     }
+    trash.findInTrash.mockResolvedValue(null);
+    trash.removeFromTrash.mockResolvedValue(undefined);
 });
 
 describe("POST /granules/[id] — restaurer une notion supprimée", () => {
-    beforeEach(() => givenParentParagraph(MY_PROJECT));
+    beforeEach(() => {
+        givenParentParagraph(MY_PROJECT);
+        givenTrash("notion", NOTION_SNAPSHOT);
+    });
 
-    it("la recrée avec son identifiant d'origine, à sa place", async () => {
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
+    it("la recrée depuis la corbeille, à l'identique : place, auteur, document collaboratif, révisions", async () => {
+        const res = await post();
 
         expect(res.status).toBe(201);
         // Les notions suivantes sont décalées pour libérer le numéro 2
@@ -122,27 +149,56 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
         expect(mockPrisma.notion.create).toHaveBeenCalledWith({
             data: {
                 notion_id: NOTION, notion_name: "Pile", notion_number: 2, notion_content: "<p>pile</p>",
-                owner: { connect: { user_id: USER } },
+                notion_ydoc: new Uint8Array([1, 2, 3]),
+                owner: { connect: { user_id: AUTHOR } },
+                revisions: { create: [{
+                    id: REVISION, content_before: "<p>p</p>", content_after: "<p>pile</p>",
+                    created_at: new Date("2026-12-01T10:00:00.000Z"),
+                    author: { connect: { user_id: AUTHOR } },
+                    project: { connect: { pr_id: MY_PROJECT } },
+                }] },
                 paragraph: { connect: { para_id: PARA } },
             },
         });
     });
 
-    it("reconstruit l'index de ses mentions et invalide la structure en cache", async () => {
-        await post({ type: "notion", granule: NOTION_BACKUP });
+    it("ne tient pas compte de ce qu'envoie le navigateur", async () => {
+        await post(NOTION, { type: "part", granule: { notion_name: "Piratée", owner_id: STRANGER } });
+        expect(mockPrisma.notion.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ notion_name: "Pile", owner: { connect: { user_id: AUTHOR } } }),
+        });
+    });
+
+    it("retire la copie de la corbeille, reconstruit l'index des mentions et invalide le cache", async () => {
+        await post();
+        expect(trash.removeFromTrash).toHaveBeenCalledWith(NOTION);
         expect(links.syncNotionLinks).toHaveBeenCalledWith(NOTION, MY_PROJECT, "<p>pile</p>");
         expect(cache.invalidateProjectStructure).toHaveBeenCalledWith("demo");
     });
 
     it("réussit même si l'index des mentions ne peut pas être reconstruit", async () => {
         links.syncNotionLinks.mockRejectedValueOnce(new Error("mongo"));
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
-        expect(res.status).toBe(201);
+        expect((await post()).status).toBe(201);
+    });
+
+    it("refuse (404) s'il n'y a aucune suppression à annuler pour cet identifiant", async () => {
+        trash.findInTrash.mockResolvedValue(null);
+        const res = await post();
+        expect(res.status).toBe(404);
+        expect(mockPrisma.notion.create).not.toHaveBeenCalled();
+    });
+
+    it("refuse (404) de reprendre l'identifiant d'un élément supprimé dans un autre projet", async () => {
+        givenTrash("notion", NOTION_SNAPSHOT, FOREIGN_PROJECT);
+        const res = await post();
+        expect(res.status).toBe(404);
+        expect(mockPrisma.notion.create).not.toHaveBeenCalled();
+        expect(helpers.renumberNotionsAfterUpdate).not.toHaveBeenCalled();
     });
 
     it("refuse (409) si l'identifiant existe déjà, sans rien décaler", async () => {
         mockPrisma.notion.count.mockResolvedValue(1);
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
+        const res = await post();
         expect(res.status).toBe(409);
         expect(helpers.renumberNotionsAfterUpdate).not.toHaveBeenCalled();
         expect(mockPrisma.notion.create).not.toHaveBeenCalled();
@@ -150,40 +206,38 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
 
     it("refuse (409) si une notion du même nom a été créée entre-temps", async () => {
         mockPrisma.notion.findFirst.mockResolvedValue({ notion_id: "c00000000000000000000009" });
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
+        const res = await post();
         expect(res.status).toBe(409);
         expect(mockPrisma.notion.create).not.toHaveBeenCalled();
     });
 
-    it("garde son auteur d'origine quand il est membre du projet", async () => {
-        await post({ type: "notion", granule: { ...NOTION_BACKUP, owner_id: AUTHOR } });
-        expect(mockPrisma.notion.create).toHaveBeenCalledWith({
-            data: expect.objectContaining({ owner: { connect: { user_id: AUTHOR } } }),
-        });
-    });
-
-    it("l'attribue à qui restaure si l'auteur indiqué n'est pas membre du projet", async () => {
-        await post({ type: "notion", granule: { ...NOTION_BACKUP, owner_id: STRANGER } });
+    it("l'attribue à qui restaure si son auteur n'est plus membre du projet", async () => {
+        givenTrash("notion", { ...NOTION_SNAPSHOT, owner_id: STRANGER });
+        await post();
         expect(mockPrisma.notion.create).toHaveBeenCalledWith({
             data: expect.objectContaining({ owner: { connect: { user_id: USER } } }),
         });
     });
 
-    it("annule le décalage si la création échoue", async () => {
+    it("annule le décalage et garde la copie si la création échoue", async () => {
         mockPrisma.notion.create.mockRejectedValue(new Error("E11000 duplicate key"));
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
+        const res = await post();
         expect(res.status).toBe(500);
         expect(helpers.renumberNotionsAfterDelete).toHaveBeenCalledWith(PARA, 2);
+        expect(trash.removeFromTrash).not.toHaveBeenCalled();
     });
 });
 
 describe("POST /granules/[id] — restaurer une partie avec sa descendance", () => {
+    beforeEach(() => givenTrash("part", PART_SNAPSHOT));
+
     it("recrée chapitres, paragraphes et notions avec leurs identifiants", async () => {
-        const res = await post({ type: "part", granule: PART_BACKUP }, PART);
+        const res = await post(PART);
 
         expect(res.status).toBe(201);
         expect(helpers.renumberPartsAfterUpdate).toHaveBeenCalledWith(MY_PROJECT, expect.any(Number), 2, PART);
         const owner = { connect: { user_id: USER } };
+        const noRevision = { create: [] };
         expect(mockPrisma.part.create).toHaveBeenCalledWith({
             data: {
                 part_id: PART, part_title: "Partie 2", part_number: 2, part_intro: "<p>intro</p>", owner,
@@ -193,8 +247,8 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
                     paragraphs: { create: [{
                         para_id: PARAGRAPH, para_name: "Paragraphe 1", para_number: 1, para_intro: null, owner,
                         notions: { create: [
-                            { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", owner },
-                            { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, owner },
+                            { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", owner, revisions: noRevision },
+                            { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, owner, revisions: noRevision },
                         ] },
                     }] },
                 }] },
@@ -203,13 +257,13 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
     });
 
     it("reconstruit l'index des mentions de chaque notion restaurée", async () => {
-        await post({ type: "part", granule: PART_BACKUP }, PART);
+        await post(PART);
         expect(links.syncNotionLinks).toHaveBeenCalledTimes(2);
         expect(links.syncNotionLinks).toHaveBeenCalledWith(NOTION_2, MY_PROJECT, `<p>${MENTION}</p>`);
     });
 
     it("vérifie les identifiants de tout le contenu, pas seulement celui de la partie", async () => {
-        await post({ type: "part", granule: PART_BACKUP }, PART);
+        await post(PART);
 
         const ids = [PART, CHAPTER, PARAGRAPH, NOTION_1, NOTION_2];
         expect(mockPrisma.notion.count).toHaveBeenCalledWith({ where: { notion_id: { in: ids } } });
@@ -219,10 +273,9 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
     });
 
     it("refuse (409) si une notion du contenu existe déjà, sans rien décaler ni créer", async () => {
-        // ex. : NOTION_2 recréée entre-temps dans un autre projet avec le même identifiant
         mockPrisma.notion.count.mockResolvedValue(1);
 
-        const res = await post({ type: "part", granule: PART_BACKUP }, PART);
+        const res = await post(PART);
 
         expect(res.status).toBe(409);
         expect(helpers.renumberPartsAfterUpdate).not.toHaveBeenCalled();
@@ -230,14 +283,15 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
     });
 
     it.each([
-        ["deux notions", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1; }],
-        ["un paragraphe et une notion", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].para_id = NOTION_1; }],
-        ["casse différente", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1.toUpperCase(); }],
-    ])("refuse (409) un identifiant en double (%s), sans interroger la base", async (_cas, alter) => {
-        const granule = structuredClone(PART_BACKUP);
-        alter(granule);
+        ["deux notions", (n: typeof PART_SNAPSHOT) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1; }],
+        ["un paragraphe et une notion", (n: typeof PART_SNAPSHOT) => { n.chapters[0].paragraphs[0].para_id = NOTION_1; }],
+        ["casse différente", (n: typeof PART_SNAPSHOT) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1.toUpperCase(); }],
+    ])("refuse (409) une copie dont un identifiant est en double (%s), sans interroger la base", async (_cas, alter) => {
+        const snapshot = structuredClone(PART_SNAPSHOT);
+        alter(snapshot);
+        givenTrash("part", snapshot);
 
-        const res = await post({ type: "part", granule }, PART);
+        const res = await post(PART);
 
         expect(res.status).toBe(409);
         expect(mockPrisma.notion.count).not.toHaveBeenCalled();
@@ -245,23 +299,18 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
     });
 
     it("garde l'auteur d'origine de chaque élément restauré", async () => {
-        const granule = structuredClone(PART_BACKUP);
-        Object.assign(granule, { owner_id: USER });
-        Object.assign(granule.chapters[0].paragraphs[0].notions[0], { owner_id: AUTHOR });
+        const snapshot = structuredClone(PART_SNAPSHOT);
+        snapshot.chapters[0].paragraphs[0].notions[0].owner_id = AUTHOR;
+        snapshot.chapters[0].paragraphs[0].notions[1].owner_id = STRANGER;
+        givenTrash("part", snapshot);
 
-        await post({ type: "part", granule }, PART);
+        await post(PART);
 
         const data = mockPrisma.part.create.mock.calls[0][0].data;
         const [notionA, notionB] = data.chapters.create[0].paragraphs.create[0].notions.create;
         expect(data.owner).toEqual({ connect: { user_id: USER } });
         expect(notionA.owner).toEqual({ connect: { user_id: AUTHOR } });
-        expect(notionB.owner).toEqual({ connect: { user_id: USER } }); // sans auteur indiqué
-    });
-
-    it("refuse une partie d'un projet inaccessible (404)", async () => {
-        const res = await post({ type: "part", granule: { ...PART_BACKUP, parent_pr: FOREIGN_PROJECT } }, PART);
-        expect(res.status).toBe(404);
-        expect(mockPrisma.part.create).not.toHaveBeenCalled();
+        expect(notionB.owner).toEqual({ connect: { user_id: USER } }); // auteur qui n'est plus membre
     });
 });
 
@@ -274,30 +323,36 @@ describe("POST /granules/[id] — contrôles", () => {
         expect(res.status).toBe(401);
     });
 
-    it("refuse un corps invalide (400)", async () => {
-        expect((await post({ type: "notion", granule: { notion_name: "" } })).status).toBe(400);
-        expect((await post({ type: "inconnu", granule: NOTION_BACKUP })).status).toBe(400);
-    });
-
     it("refuse un identifiant mal formé (400)", async () => {
-        expect((await post({ type: "notion", granule: NOTION_BACKUP }, "pas-un-id")).status).toBe(400);
+        expect((await post("pas-un-id")).status).toBe(400);
+        expect(trash.findInTrash).not.toHaveBeenCalled();
     });
 
     it("refuse si le projet n'est pas accessible (404)", async () => {
         mockPrisma.project.findMany.mockResolvedValue([]);
-        expect((await post({ type: "notion", granule: NOTION_BACKUP })).status).toBe(404);
+        givenTrash("notion", NOTION_SNAPSHOT);
+        expect((await post()).status).toBe(404);
     });
 
-    it("refuse de restaurer sous un parent d'un autre projet (404)", async () => {
-        givenParentParagraph(FOREIGN_PROJECT);
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
+    it("refuse de restaurer sous un parent qui n'est plus dans le projet (404)", async () => {
+        givenParentParagraph(FOREIGN_PROJECT); // le paragraphe a changé de projet entre-temps
+        givenTrash("notion", NOTION_SNAPSHOT);
+        const res = await post();
         expect(res.status).toBe(404);
         expect(mockPrisma.notion.create).not.toHaveBeenCalled();
         expect(helpers.renumberNotionsAfterUpdate).not.toHaveBeenCalled();
     });
 
     it("refuse si le parent a lui aussi été supprimé (404)", async () => {
-        const res = await post({ type: "notion", granule: NOTION_BACKUP });
-        expect(res.status).toBe(404);
+        givenTrash("notion", NOTION_SNAPSHOT);
+        expect((await post()).status).toBe(404);
+    });
+
+    it("signale (500) une copie illisible sans rien créer", async () => {
+        givenParentParagraph(MY_PROJECT);
+        givenTrash("notion", { notion_id: NOTION });
+        const res = await post();
+        expect(res.status).toBe(500);
+        expect(mockPrisma.notion.create).not.toHaveBeenCalled();
     });
 });

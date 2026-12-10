@@ -26,6 +26,10 @@ vi.mock("@/lib/notion-links", () => ({
     notionIdsUnderGranule: vi.fn().mockResolvedValue([]),
     findMentionsBrokenByDeletion: vi.fn().mockResolvedValue([]),
 }));
+const { mockTrash } = vi.hoisted(() => ({
+    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn() },
+}));
+vi.mock("@/lib/granule-trash", () => mockTrash);
 vi.mock("@/services/cache-service", () => ({ cacheService: { invalidateProjectStructure: vi.fn() } }));
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));
 vi.mock("@/utils/granule-helpers", () => ({
@@ -88,6 +92,8 @@ const PATCH_BODY: Record<Kind, object> = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockTrash.moveToTrash.mockResolvedValue(undefined);
+    mockTrash.purgeExpiredTrash.mockResolvedValue(undefined);
     mockPrisma.project.findMany.mockResolvedValue([{ pr_id: MY_PROJECT }]);
     mockPrisma.granuleRevision.findFirst.mockResolvedValue(null);
 });
@@ -109,6 +115,7 @@ describe.each(KINDS)("granule de type %s", (kind) => {
 
         expect(res.status).toBe(404);
         expect(mockPrisma[kind].delete).not.toHaveBeenCalled();
+        expect(mockTrash.moveToTrash).not.toHaveBeenCalled(); // rien n'est copié non plus
     });
 
     it("PATCH et DELETE acceptent un granule du projet", async () => {

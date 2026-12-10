@@ -29,6 +29,10 @@ const { mockCache } = vi.hoisted(() => ({
     mockCache: { get: vi.fn(), set: vi.fn(), invalidateProjectStructure: vi.fn() },
 }));
 vi.mock("@/services/cache-service", () => ({ cacheService: mockCache }));
+const { mockTrash } = vi.hoisted(() => ({
+    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn() },
+}));
+vi.mock("@/lib/granule-trash", () => mockTrash);
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));
 vi.mock("@/utils/granule-helpers", () => ({
     renumberPartsAfterDelete: vi.fn(),
@@ -78,6 +82,8 @@ beforeEach(() => {
     mockLinks.syncNotionLinks.mockResolvedValue(undefined);
     mockLinks.notionIdsUnderGranule.mockResolvedValue([NOTION_ID]);
     mockLinks.findMentionsBrokenByDeletion.mockResolvedValue([]);
+    mockTrash.moveToTrash.mockResolvedValue(undefined);
+    mockTrash.purgeExpiredTrash.mockResolvedValue(undefined);
 });
 
 describe("GET /granules/[id] — mentions d'une notion", () => {
@@ -189,6 +195,45 @@ describe("DELETE /granules/[id] — mentions rompues", () => {
         expect(res.status).toBe(200);
         expect(mockPrisma.notion.delete).toHaveBeenCalled();
         expect((await res.json()).data).toEqual({ broken_mentions: [] });
+    });
+});
+
+describe("DELETE /granules/[id] — copie pour l'annulation", () => {
+    beforeEach(() => {
+        givenNotion();
+        mockPrisma.notion.delete.mockResolvedValue({});
+    });
+
+    it("garde une copie de l'élément dans la corbeille avant de le supprimer", async () => {
+        await DELETE(request("DELETE"), params());
+
+        expect(mockTrash.moveToTrash).toHaveBeenCalledWith({
+            type: "notion", id: NOTION_ID, projectId: PROJECT.pr_id, userId: USER,
+        });
+        const copiedAt = mockTrash.moveToTrash.mock.invocationCallOrder[0];
+        const deletedAt = mockPrisma.notion.delete.mock.invocationCallOrder[0];
+        expect(copiedAt).toBeLessThan(deletedAt);
+    });
+
+    it("ne supprime rien si la copie échoue : la suppression ne pourrait plus être annulée", async () => {
+        mockTrash.moveToTrash.mockRejectedValue(new Error("base indisponible"));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const res = await DELETE(request("DELETE"), params());
+
+        expect(res.status).toBe(500);
+        expect(mockPrisma.notion.delete).not.toHaveBeenCalled();
+    });
+
+    it("efface les copies expirées, sans bloquer la suppression si cela échoue", async () => {
+        mockTrash.purgeExpiredTrash.mockRejectedValue(new Error("base indisponible"));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const res = await DELETE(request("DELETE"), params());
+
+        expect(mockTrash.purgeExpiredTrash).toHaveBeenCalled();
+        expect(res.status).toBe(200);
+        expect(mockPrisma.notion.delete).toHaveBeenCalled();
     });
 });
 
