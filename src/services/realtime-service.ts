@@ -1,9 +1,13 @@
 import { Rest } from 'ably';
 
-const ablyApiKey = process.env.ABLY_API_KEY;
+const ablyApiKey = process.env.ABLY_API_KEY?.trim();
 
-// Initialisation du client Ably côté serveur
-const ably = new Rest({ key: ablyApiKey });
+// Client Ably côté serveur. Sans clé (développement local), le temps réel est
+// désactivé : les diffusions sont ignorées au lieu de faire échouer les routes.
+const ably = ablyApiKey ? new Rest({ key: ablyApiKey }) : null;
+if (!ably) {
+    console.warn('⚠️ ABLY_API_KEY absente : notifications temps réel (structure, commentaires) désactivées.');
+}
 
 /**
  * Service de gestion des événements temps réel via Ably
@@ -20,6 +24,7 @@ class RealtimeService {
         event: string,
         data: any
     ): Promise<void> {
+        if (!ably) return;
         try {
             const channel = ably.channels.get(`project:${projectName}`);
             await channel.publish(event, data);
@@ -35,6 +40,9 @@ class RealtimeService {
      * @returns Token Ably temporaire
      */
     async createClientToken(clientId: string): Promise<string> {
+        if (!ably) {
+            throw new Error('Temps réel indisponible : ABLY_API_KEY non configurée sur le serveur.');
+        }
         try {
             const tokenRequest = await ably.auth.createTokenRequest({ clientId });
             return JSON.stringify(tokenRequest);
