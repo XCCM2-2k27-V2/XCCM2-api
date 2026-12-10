@@ -193,8 +193,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
             },
         });
 
-        // ── Étape 4 : Invalider le cache de structure ──
-        await cacheService.del(`project:structure:${pr_name}:${userId}`);
+        // ── Étape 4 : Les métadonnées restaurées figurent dans la liste des projets ──
+        await cacheService.invalidateProjectLists();
 
         console.log(`✅ Projet ${pr_name} restauré depuis la révision ${rev_id}`);
 

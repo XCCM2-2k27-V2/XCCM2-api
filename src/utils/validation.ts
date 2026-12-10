@@ -66,18 +66,24 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 
 /**
+ * Nom de projet : lettres de toutes les langues, chiffres, espaces et ponctuation
+ * courante, y compris typographique (’ « » – …) que les claviers et le copier-coller insèrent.
+ */
+const projectNameSchema = z
+    .string()
+    .trim()
+    .min(3, "Le nom du projet doit contenir au moins 3 caractères")
+    .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
+    .regex(
+        /^[\p{L}\p{M}\p{N}\s.\-_()!?:;,'"/&#@[\]+°’‘“”«»–—…]+$/u,
+        "Le nom du projet contient un caractère non autorisé (évitez par exemple % * < > { } | \\ et les émojis)"
+    );
+
+/**
  * Schéma de validation pour la création d'un projet
  */
 export const createProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        ),
+    pr_name: projectNameSchema,
     overwrite: z.boolean().optional(),
 });
 
@@ -85,16 +91,7 @@ export const createProjectSchema = z.object({
  * Schéma de validation pour la modification d'un projet
  */
 export const updateProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        )
-        .optional(),
+    pr_name: projectNameSchema.optional(),
 
     description: z.string().trim().optional(),
     category: z.string().trim().optional(),
