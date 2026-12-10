@@ -1,9 +1,8 @@
 import redis from '@/lib/redis';
 
 /**
- * Service de gestion du cache Redis.
- * Le client (ioredis, voir lib/redis.ts) ne stocke que du texte : les valeurs
- * sont donc écrites en JSON et relues avec JSON.parse.
+ * Service de gestion du cache Redis
+ * Les valeurs sont stockées en JSON : ioredis n'accepte que du texte.
  */
 class CacheService {
     /**
@@ -12,7 +11,7 @@ class CacheService {
     async get<T>(key: string): Promise<T | null> {
         try {
             const data = await redis.get(key);
-            if (data === null || data === undefined) return null;
+            if (!data) return null;
             return JSON.parse(data) as T;
         } catch (error) {
             console.error(`Error getting cache key ${key}:`, error);
@@ -28,7 +27,6 @@ class CacheService {
      */
     async set(key: string, value: any, ttl: number = 3600): Promise<void> {
         try {
-            if (value === undefined) return;
             await redis.set(key, JSON.stringify(value), 'EX', ttl);
         } catch (error) {
             console.error(`Error setting cache key ${key}:`, error);
@@ -44,6 +42,14 @@ class CacheService {
         } catch (error) {
             console.error(`Error deleting cache key ${key}:`, error);
         }
+    }
+
+    /**
+     * Invalide la liste des projets de tous les utilisateurs : un projet renommé
+     * ou supprimé apparaît aussi dans la liste de ses collaborateurs.
+     */
+    async invalidateProjectLists(): Promise<void> {
+        await this.delByPattern("projects:user:*");
     }
 
     /**

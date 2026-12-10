@@ -10,7 +10,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const { mockPrisma, helpers, links, cache } = vi.hoisted(() => {
-    const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn() });
+    const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), count: vi.fn() });
     return {
         mockPrisma: {
             project: { findMany: vi.fn() },
@@ -50,6 +50,9 @@ const CHAPTER = "b00000000000000000000002";
 const PARAGRAPH = "b00000000000000000000003";
 const NOTION_1 = "b00000000000000000000004";
 const NOTION_2 = "b00000000000000000000005";
+/** Collaborateur (invitation acceptée) du projet, auteur de la notion supprimée. */
+const AUTHOR = "c00000000000000000000001";
+const STRANGER = "c00000000000000000000002";
 
 const MENTION = `<a data-type="notion-mention" data-reference-id="${NOTION_1}">x</a>`;
 
@@ -96,11 +99,14 @@ function post(body: object, id = NOTION) {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    mockPrisma.project.findMany.mockResolvedValue([{ pr_id: MY_PROJECT }]);
+    mockPrisma.project.findMany.mockResolvedValue([
+        { pr_id: MY_PROJECT, owner_id: USER, invitations: [{ guest_id: AUTHOR }] },
+    ]);
     for (const model of ["part", "chapter", "paragraph", "notion"] as const) {
         mockPrisma[model].findUnique.mockResolvedValue(null);
         mockPrisma[model].findFirst.mockResolvedValue(null);
         mockPrisma[model].create.mockResolvedValue({});
+        mockPrisma[model].count.mockResolvedValue(0);
     }
 });
 
@@ -135,7 +141,7 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
     });
 
     it("refuse (409) si l'identifiant existe déjà, sans rien décaler", async () => {
-        mockPrisma.notion.findUnique.mockResolvedValue({ notion_id: NOTION });
+        mockPrisma.notion.count.mockResolvedValue(1);
         const res = await post({ type: "notion", granule: NOTION_BACKUP });
         expect(res.status).toBe(409);
         expect(helpers.renumberNotionsAfterUpdate).not.toHaveBeenCalled();
@@ -147,6 +153,20 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
         const res = await post({ type: "notion", granule: NOTION_BACKUP });
         expect(res.status).toBe(409);
         expect(mockPrisma.notion.create).not.toHaveBeenCalled();
+    });
+
+    it("garde son auteur d'origine quand il est membre du projet", async () => {
+        await post({ type: "notion", granule: { ...NOTION_BACKUP, owner_id: AUTHOR } });
+        expect(mockPrisma.notion.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ owner: { connect: { user_id: AUTHOR } } }),
+        });
+    });
+
+    it("l'attribue à qui restaure si l'auteur indiqué n'est pas membre du projet", async () => {
+        await post({ type: "notion", granule: { ...NOTION_BACKUP, owner_id: STRANGER } });
+        expect(mockPrisma.notion.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ owner: { connect: { user_id: USER } } }),
+        });
     });
 
     it("annule le décalage si la création échoue", async () => {
@@ -186,6 +206,56 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
         await post({ type: "part", granule: PART_BACKUP }, PART);
         expect(links.syncNotionLinks).toHaveBeenCalledTimes(2);
         expect(links.syncNotionLinks).toHaveBeenCalledWith(NOTION_2, MY_PROJECT, `<p>${MENTION}</p>`);
+    });
+
+    it("vérifie les identifiants de tout le contenu, pas seulement celui de la partie", async () => {
+        await post({ type: "part", granule: PART_BACKUP }, PART);
+
+        const ids = [PART, CHAPTER, PARAGRAPH, NOTION_1, NOTION_2];
+        expect(mockPrisma.notion.count).toHaveBeenCalledWith({ where: { notion_id: { in: ids } } });
+        expect(mockPrisma.paragraph.count).toHaveBeenCalledWith({ where: { para_id: { in: ids } } });
+        expect(mockPrisma.chapter.count).toHaveBeenCalledWith({ where: { chapter_id: { in: ids } } });
+        expect(mockPrisma.part.count).toHaveBeenCalledWith({ where: { part_id: { in: ids } } });
+    });
+
+    it("refuse (409) si une notion du contenu existe déjà, sans rien décaler ni créer", async () => {
+        // ex. : NOTION_2 recréée entre-temps dans un autre projet avec le même identifiant
+        mockPrisma.notion.count.mockResolvedValue(1);
+
+        const res = await post({ type: "part", granule: PART_BACKUP }, PART);
+
+        expect(res.status).toBe(409);
+        expect(helpers.renumberPartsAfterUpdate).not.toHaveBeenCalled();
+        expect(mockPrisma.part.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["deux notions", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1; }],
+        ["un paragraphe et une notion", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].para_id = NOTION_1; }],
+        ["casse différente", (n: typeof PART_BACKUP) => { n.chapters[0].paragraphs[0].notions[1].notion_id = NOTION_1.toUpperCase(); }],
+    ])("refuse (409) un identifiant en double (%s), sans interroger la base", async (_cas, alter) => {
+        const granule = structuredClone(PART_BACKUP);
+        alter(granule);
+
+        const res = await post({ type: "part", granule }, PART);
+
+        expect(res.status).toBe(409);
+        expect(mockPrisma.notion.count).not.toHaveBeenCalled();
+        expect(mockPrisma.part.create).not.toHaveBeenCalled();
+    });
+
+    it("garde l'auteur d'origine de chaque élément restauré", async () => {
+        const granule = structuredClone(PART_BACKUP);
+        Object.assign(granule, { owner_id: USER });
+        Object.assign(granule.chapters[0].paragraphs[0].notions[0], { owner_id: AUTHOR });
+
+        await post({ type: "part", granule }, PART);
+
+        const data = mockPrisma.part.create.mock.calls[0][0].data;
+        const [notionA, notionB] = data.chapters.create[0].paragraphs.create[0].notions.create;
+        expect(data.owner).toEqual({ connect: { user_id: USER } });
+        expect(notionA.owner).toEqual({ connect: { user_id: AUTHOR } });
+        expect(notionB.owner).toEqual({ connect: { user_id: USER } }); // sans auteur indiqué
     });
 
     it("refuse une partie d'un projet inaccessible (404)", async () => {

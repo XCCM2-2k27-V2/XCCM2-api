@@ -19,7 +19,7 @@ const { mockPrisma, mockLinks } = vi.hoisted(() => ({
         getNotionMentions: vi.fn(),
         notionIdsUnderGranule: vi.fn(),
         findMentionsBrokenByDeletion: vi.fn(),
-        getProjectLinks: vi.fn(),
+        linksBetweenNotions: vi.fn(),
     },
 }));
 
@@ -199,37 +199,23 @@ describe("GET /structure — arêtes du graphe", () => {
     );
     const links = [{ source_id: NOTION_ID, target_id: OTHER_ID, broken: false }];
 
+    const notions = [
+        { notion_id: NOTION_ID, notion_content: "<p>mentionne l'autre</p>" },
+        { notion_id: OTHER_ID, notion_content: "<p>autre</p>" },
+    ];
+
     beforeEach(() => {
-        mockPrisma.part.findMany.mockResolvedValue([
-            { chapters: [{ paragraphs: [{ notions: [{ notion_id: NOTION_ID }, { notion_id: OTHER_ID }] }] }] },
-        ]);
-        mockLinks.getProjectLinks.mockResolvedValue(links);
+        mockPrisma.part.findMany.mockResolvedValue([{ chapters: [{ paragraphs: [{ notions }] }] }]);
+        mockLinks.linksBetweenNotions.mockReturnValue(links);
     });
 
-    it("renvoie les liens calculés sur les notions du projet", async () => {
+    it("calcule les liens depuis le contenu des notions qu'elle vient de lire", async () => {
         const res = await getStructure();
         const json = await res.json();
 
         expect(res.status).toBe(200);
         expect(json.data.links).toEqual(links);
-        expect(mockLinks.getProjectLinks).toHaveBeenCalledWith(PROJECT.pr_id, [NOTION_ID, OTHER_ID]);
-    });
-
-    it("recalcule une structure mise en cache avant l'ajout du graphe", async () => {
-        mockCache.get.mockResolvedValue({ structure: [], count: {} }); // ancien format, sans links
-
-        const json = await (await getStructure()).json();
-
-        expect(json.data.links).toEqual(links);
-        expect(mockPrisma.part.findMany).toHaveBeenCalled();
-    });
-
-    it("sert le cache quand il contient déjà les liens", async () => {
-        mockCache.get.mockResolvedValue({ structure: [], links: [], count: {} });
-
-        const json = await (await getStructure()).json();
-
-        expect(json.data.links).toEqual([]);
-        expect(mockPrisma.part.findMany).not.toHaveBeenCalled();
+        // Pas d'index intermédiaire : le contenu lu fait foi, même écrit par une autre route
+        expect(mockLinks.linksBetweenNotions).toHaveBeenCalledWith(notions);
     });
 });

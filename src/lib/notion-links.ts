@@ -5,9 +5,14 @@
  * (nœud NotionMention du front) sous la forme :
  *   <a data-type="notion-mention" data-reference-id="<notion_id>" …>Libellé</a>
  *
- * La collection NotionLink en est un index, resynchronisé à chaque enregistrement
- * du contenu d'une notion. La cible n'étant pas une relation, un lien vers une
- * notion supprimée subsiste : c'est une mention rompue.
+ * Les lectures (mentions d'une notion, mentions rompues par une suppression, arêtes
+ * du graphe) sont calculées sur ce HTML : il est écrit par plusieurs chemins
+ * (enregistrement, création, import, restauration de version, Synapse…) et un
+ * index tenu à jour à côté finissait en retard sur lui. Une mention dont la cible
+ * n'existe plus dans le projet est une mention rompue.
+ *
+ * La collection NotionLink (syncNotionLinks) n'est plus lue : elle reste alimentée
+ * en attendant la décision de l'équipe de la garder ou de la retirer du schéma.
  *
  * Sécurité : les noms des notions ne sont résolus qu'à l'intérieur du projet
  * demandé, pour qu'une mention forgée vers un autre projet ne révèle rien.
@@ -96,17 +101,25 @@ export async function syncNotionLinks(sourceId: string, projectId: string, html:
     }
 }
 
-/** Nom des notions demandées qui existent dans le projet. */
-async function notionNamesInProject(ids: string[], projectId: string): Promise<Map<string, string>> {
-    if (ids.length === 0) return new Map();
-    const notions = await prisma.notion.findMany({
-        where: {
-            notion_id: { in: [...new Set(ids)] },
-            paragraph: { chapter: { part: { parent_pr: projectId } } },
-        },
-        select: { notion_id: true, notion_name: true },
+interface NotionWithContent {
+    notion_id: string;
+    notion_content: string | null;
+}
+
+/** Cibles des mentions d'une notion, sans elle-même. */
+function mentionTargetsOf(notion: NotionWithContent): string[] {
+    return extractMentionedNotionIds(notion.notion_content).filter((id) => id !== notion.notion_id);
+}
+
+/**
+ * Notions du projet avec leur contenu. Seules elles sont lues : une mention forgée
+ * vers un autre projet reste rompue et ne révèle aucun nom.
+ */
+function notionsOfProject(projectId: string) {
+    return prisma.notion.findMany({
+        where: { paragraph: { chapter: { part: { parent_pr: projectId } } } },
+        select: { notion_id: true, notion_name: true, notion_content: true },
     });
-    return new Map(notions.map((notion) => [notion.notion_id, notion.notion_name]));
 }
 
 /** Mentions faites par une notion, et notions qui la mentionnent. */
@@ -114,23 +127,19 @@ export async function getNotionMentions(
     notionId: string,
     projectId: string,
 ): Promise<{ mentions: MentionedNotion[]; mentioned_by: MentioningNotion[] }> {
-    const [outgoing, incoming] = await Promise.all([
-        prisma.notionLink.findMany({ where: { source_id: notionId }, select: { target_id: true } }),
-        prisma.notionLink.findMany({ where: { target_id: notionId, project_id: projectId }, select: { source_id: true } }),
-    ]);
-    const targetIds = outgoing.map((link) => link.target_id);
-    const sourceIds = incoming.map((link) => link.source_id);
-    const names = await notionNamesInProject([...targetIds, ...sourceIds], projectId);
+    const notions = await notionsOfProject(projectId);
+    const names = new Map(notions.map((notion) => [notion.notion_id, notion.notion_name]));
+    const self = notions.find((notion) => notion.notion_id === notionId);
 
     return {
-        mentions: targetIds.map((id) => ({
+        mentions: (self ? mentionTargetsOf(self) : []).map((id) => ({
             notion_id: id,
             notion_name: names.get(id) ?? null,
             broken: !names.has(id),
         })),
-        mentioned_by: sourceIds
-            .filter((id) => names.has(id))
-            .map((id) => ({ notion_id: id, notion_name: names.get(id)! })),
+        mentioned_by: notions
+            .filter((notion) => notion.notion_id !== notionId && mentionTargetsOf(notion).includes(notionId))
+            .map((notion) => ({ notion_id: notion.notion_id, notion_name: notion.notion_name })),
     };
 }
 
@@ -156,35 +165,29 @@ export async function findMentionsBrokenByDeletion(
 ): Promise<BrokenMentionSource[]> {
     if (deletedNotionIds.length === 0) return [];
     const deleted = new Set(deletedNotionIds);
-    const links = await prisma.notionLink.findMany({
-        where: { target_id: { in: deletedNotionIds }, project_id: projectId },
-        select: { source_id: true, target_id: true },
-    });
+    const notions = await notionsOfProject(projectId);
 
-    const targetsBySource = new Map<string, string[]>();
-    for (const link of links) {
-        if (deleted.has(link.source_id)) continue;
-        targetsBySource.set(link.source_id, [...(targetsBySource.get(link.source_id) ?? []), link.target_id]);
-    }
-    const names = await notionNamesInProject([...targetsBySource.keys()], projectId);
-
-    return [...targetsBySource]
-        .filter(([sourceId]) => names.has(sourceId))
-        .map(([sourceId, targetIds]) => ({
-            notion_id: sourceId,
-            notion_name: names.get(sourceId)!,
-            broken_target_ids: targetIds,
-        }));
+    return notions
+        .filter((notion) => !deleted.has(notion.notion_id))
+        .map((notion) => ({
+            notion_id: notion.notion_id,
+            notion_name: notion.notion_name,
+            broken_target_ids: mentionTargetsOf(notion).filter((id) => deleted.has(id)),
+        }))
+        .filter((source) => source.broken_target_ids.length > 0);
 }
 
-/** Arêtes du graphe d'un projet ; `existingNotionIds` : notions actuelles du projet. */
-export async function getProjectLinks(projectId: string, existingNotionIds: Iterable<string>): Promise<ProjectLink[]> {
-    const existing = new Set(existingNotionIds);
-    const links = await prisma.notionLink.findMany({
-        where: { project_id: projectId },
-        select: { source_id: true, target_id: true },
-    });
-    return links
-        .filter((link) => existing.has(link.source_id))
-        .map((link) => ({ ...link, broken: !existing.has(link.target_id) }));
+/**
+ * Arêtes du graphe entre les notions données (toutes celles d'un projet) ;
+ * une arête est rompue si sa cible n'en fait pas partie.
+ */
+export function linksBetweenNotions(notions: NotionWithContent[]): ProjectLink[] {
+    const existing = new Set(notions.map((notion) => notion.notion_id));
+    return notions.flatMap((notion) =>
+        mentionTargetsOf(notion).map((target_id) => ({
+            source_id: notion.notion_id,
+            target_id,
+            broken: !existing.has(target_id),
+        })),
+    );
 }

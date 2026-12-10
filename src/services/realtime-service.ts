@@ -1,22 +1,21 @@
 import { Rest } from 'ably';
 
-/**
- * Client Ably serveur, créé à la première utilisation.
- * Sans ABLY_API_KEY (développement local), le temps réel est désactivé : le
- * constructeur Ably lèverait une erreur au chargement du module et ferait
- * échouer toutes les routes qui importent ce service.
- */
-let ablyClient: Rest | null | undefined;
+let client: Rest | null = null;
 
-function getAblyClient(): Rest | null {
-    if (ablyClient === undefined) {
-        const key = process.env.ABLY_API_KEY;
-        ablyClient = key ? new Rest({ key }) : null;
-        if (!ablyClient) {
-            console.warn('[realtime] ABLY_API_KEY absent : diffusion temps réel désactivée.');
-        }
+/** Le temps réel est optionnel : sans ABLY_API_KEY, l'application fonctionne sans diffusion. */
+export function isRealtimeConfigured(): boolean {
+    return !!process.env.ABLY_API_KEY?.trim();
+}
+
+/**
+ * Client Ably créé au premier usage. Le créer au chargement du module ferait
+ * échouer toutes les routes qui l'importent quand la clé est absente.
+ */
+function getAbly(): Rest {
+    if (!client) {
+        client = new Rest({ key: process.env.ABLY_API_KEY });
     }
-    return ablyClient;
+    return client;
 }
 
 /**
@@ -34,10 +33,10 @@ class RealtimeService {
         event: string,
         data: any
     ): Promise<void> {
-        const ably = getAblyClient();
-        if (!ably) return;
+        if (!isRealtimeConfigured()) return;
+
         try {
-            const channel = ably.channels.get(`project:${projectName}`);
+            const channel = getAbly().channels.get(`project:${projectName}`);
             await channel.publish(event, data);
             console.log(`📡 Broadcasted ${event} to project:${projectName}`);
         } catch (error) {
@@ -51,12 +50,8 @@ class RealtimeService {
      * @returns Token Ably temporaire
      */
     async createClientToken(clientId: string): Promise<string> {
-        const ably = getAblyClient();
-        if (!ably) {
-            throw new Error('Temps réel indisponible : ABLY_API_KEY non configuré');
-        }
         try {
-            const tokenRequest = await ably.auth.createTokenRequest({ clientId });
+            const tokenRequest = await getAbly().auth.createTokenRequest({ clientId });
             return JSON.stringify(tokenRequest);
         } catch (error) {
             console.error('Error creating Ably token:', error);

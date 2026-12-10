@@ -486,12 +486,14 @@ const position = z.number().int().min(1);
 
 const notionTree = z.object({
     notion_id: objectId,
+    owner_id: objectId.optional(),
     notion_name: z.string().min(1),
     notion_number: position,
     notion_content: z.string().default(""),
 });
 const paragraphTree = z.object({
     para_id: objectId,
+    owner_id: objectId.optional(),
     para_name: z.string().min(1),
     para_number: position,
     para_intro: z.string().nullish(),
@@ -499,6 +501,7 @@ const paragraphTree = z.object({
 });
 const chapterTree = z.object({
     chapter_id: objectId,
+    owner_id: objectId.optional(),
     chapter_title: z.string().min(1),
     chapter_number: position,
     chapter_intro: z.string().nullish(),
@@ -506,6 +509,7 @@ const chapterTree = z.object({
 });
 const partTree = z.object({
     part_id: objectId,
+    owner_id: objectId.optional(),
     part_title: z.string().min(1),
     part_number: position,
     part_intro: z.string().nullish(),
@@ -526,24 +530,27 @@ type ChapterTree = z.infer<typeof chapterTree>;
 type PartTree = z.infer<typeof partTree>;
 type RestoreRequest = z.infer<typeof restoreSchema>;
 
+/** Propriétaire à donner à un élément restauré, d'après l'auteur qu'indiquait la sauvegarde. */
+type OwnerFor = (originalOwnerId: string | undefined) => string;
+
 // Données de création imbriquées, identifiants d'origine conservés
 const ownedBy = (userId: string) => ({ connect: { user_id: userId } });
-const notionData = (n: NotionTree, userId: string) => ({
+const notionData = (n: NotionTree, ownerFor: OwnerFor) => ({
     notion_id: n.notion_id, notion_name: n.notion_name, notion_number: n.notion_number,
-    notion_content: n.notion_content, owner: ownedBy(userId),
+    notion_content: n.notion_content, owner: ownedBy(ownerFor(n.owner_id)),
 });
-const paragraphData = (p: ParagraphTree, userId: string) => ({
+const paragraphData = (p: ParagraphTree, ownerFor: OwnerFor) => ({
     para_id: p.para_id, para_name: p.para_name, para_number: p.para_number, para_intro: p.para_intro ?? null,
-    owner: ownedBy(userId), notions: { create: p.notions.map((n) => notionData(n, userId)) },
+    owner: ownedBy(ownerFor(p.owner_id)), notions: { create: p.notions.map((n) => notionData(n, ownerFor)) },
 });
-const chapterData = (c: ChapterTree, userId: string) => ({
+const chapterData = (c: ChapterTree, ownerFor: OwnerFor) => ({
     chapter_id: c.chapter_id, chapter_title: c.chapter_title, chapter_number: c.chapter_number,
-    chapter_intro: c.chapter_intro ?? null, owner: ownedBy(userId),
-    paragraphs: { create: c.paragraphs.map((p) => paragraphData(p, userId)) },
+    chapter_intro: c.chapter_intro ?? null, owner: ownedBy(ownerFor(c.owner_id)),
+    paragraphs: { create: c.paragraphs.map((p) => paragraphData(p, ownerFor)) },
 });
-const partData = (p: PartTree, userId: string) => ({
+const partData = (p: PartTree, ownerFor: OwnerFor) => ({
     part_id: p.part_id, part_title: p.part_title, part_number: p.part_number, part_intro: p.part_intro ?? null,
-    owner: ownedBy(userId), chapters: { create: p.chapters.map((c) => chapterData(c, userId)) },
+    owner: ownedBy(ownerFor(p.owner_id)), chapters: { create: p.chapters.map((c) => chapterData(c, ownerFor)) },
 });
 
 /** Notions contenues dans le granule restauré (pour reconstruire l'index des mentions). */
@@ -556,6 +563,40 @@ function notionsInTree(req: RestoreRequest): NotionTree[] {
         case "paragraph": return ofParagraph(req.granule);
         case "notion": return [req.granule];
     }
+}
+
+/**
+ * Identifiants de tout ce que la restauration recrée (le granule et sa descendance),
+ * en minuscules : MongoDB ne distingue pas la casse d'un ObjectId.
+ */
+function idsInTree(req: RestoreRequest): string[] {
+    const ofNotion = (n: NotionTree) => [n.notion_id];
+    const ofParagraph = (p: ParagraphTree) => [p.para_id, ...p.notions.flatMap(ofNotion)];
+    const ofChapter = (c: ChapterTree) => [c.chapter_id, ...c.paragraphs.flatMap(ofParagraph)];
+    const ofPart = (p: PartTree) => [p.part_id, ...p.chapters.flatMap(ofChapter)];
+    const ids = (() => {
+        switch (req.type) {
+            case "part": return ofPart(req.granule);
+            case "chapter": return ofChapter(req.granule);
+            case "paragraph": return ofParagraph(req.granule);
+            case "notion": return ofNotion(req.granule);
+        }
+    })();
+    return ids.map((id) => id.toLowerCase());
+}
+
+/**
+ * Vrai si l'un des identifiants est déjà pris, dans n'importe quelle collection
+ * de granules : findGranuleById les cherche toutes avec le même identifiant.
+ */
+async function anyIdInUse(ids: string[]): Promise<boolean> {
+    const counts = await Promise.all([
+        prisma.part.count({ where: { part_id: { in: ids } } }),
+        prisma.chapter.count({ where: { chapter_id: { in: ids } } }),
+        prisma.paragraph.count({ where: { para_id: { in: ids } } }),
+        prisma.notion.count({ where: { notion_id: { in: ids } } }),
+    ]);
+    return counts.some((count) => count > 0);
 }
 
 /** Identifiant du granule racine de la restauration. */
@@ -573,7 +614,7 @@ function rootIdOf(req: RestoreRequest): string {
 const AFTER_LAST = 2_147_483_647;
 
 /** Opérations de restauration propres à chaque type de granule. */
-function restorePlan(req: RestoreRequest, userId: string) {
+function restorePlan(req: RestoreRequest) {
     switch (req.type) {
         case "part": {
             const g = req.granule;
@@ -582,8 +623,8 @@ function restorePlan(req: RestoreRequest, userId: string) {
                 sameName: () => prisma.part.findFirst({ where: { parent_pr: g.parent_pr, part_title: g.part_title } }),
                 shift: () => renumberPartsAfterUpdate(g.parent_pr, AFTER_LAST, g.part_number, g.part_id),
                 unshift: () => renumberPartsAfterDelete(g.parent_pr, g.part_number),
-                create: () => prisma.part.create({
-                    data: { ...partData(g, userId), project: { connect: { pr_id: g.parent_pr } } },
+                create: (ownerFor: OwnerFor) => prisma.part.create({
+                    data: { ...partData(g, ownerFor), project: { connect: { pr_id: g.parent_pr } } },
                 }),
             };
         }
@@ -594,8 +635,8 @@ function restorePlan(req: RestoreRequest, userId: string) {
                 sameName: () => prisma.chapter.findFirst({ where: { parent_part: g.parent_part, chapter_title: g.chapter_title } }),
                 shift: () => renumberChaptersAfterUpdate(g.parent_part, AFTER_LAST, g.chapter_number, g.chapter_id),
                 unshift: () => renumberChaptersAfterDelete(g.parent_part, g.chapter_number),
-                create: () => prisma.chapter.create({
-                    data: { ...chapterData(g, userId), part: { connect: { part_id: g.parent_part } } },
+                create: (ownerFor: OwnerFor) => prisma.chapter.create({
+                    data: { ...chapterData(g, ownerFor), part: { connect: { part_id: g.parent_part } } },
                 }),
             };
         }
@@ -606,8 +647,8 @@ function restorePlan(req: RestoreRequest, userId: string) {
                 sameName: () => prisma.paragraph.findFirst({ where: { parent_chapter: g.parent_chapter, para_name: g.para_name } }),
                 shift: () => renumberParagraphsAfterUpdate(g.parent_chapter, AFTER_LAST, g.para_number, g.para_id),
                 unshift: () => renumberParagraphsAfterDelete(g.parent_chapter, g.para_number),
-                create: () => prisma.paragraph.create({
-                    data: { ...paragraphData(g, userId), chapter: { connect: { chapter_id: g.parent_chapter } } },
+                create: (ownerFor: OwnerFor) => prisma.paragraph.create({
+                    data: { ...paragraphData(g, ownerFor), chapter: { connect: { chapter_id: g.parent_chapter } } },
                 }),
             };
         }
@@ -618,8 +659,8 @@ function restorePlan(req: RestoreRequest, userId: string) {
                 sameName: () => prisma.notion.findFirst({ where: { parent_para: g.parent_para, notion_name: g.notion_name } }),
                 shift: () => renumberNotionsAfterUpdate(g.parent_para, AFTER_LAST, g.notion_number, g.notion_id),
                 unshift: () => renumberNotionsAfterDelete(g.parent_para, g.notion_number),
-                create: () => prisma.notion.create({
-                    data: { ...notionData(g, userId), paragraph: { connect: { para_id: g.parent_para } } },
+                create: (ownerFor: OwnerFor) => prisma.notion.create({
+                    data: { ...notionData(g, ownerFor), paragraph: { connect: { para_id: g.parent_para } } },
                 }),
             };
         }
@@ -649,7 +690,8 @@ async function accessibleParentProject(
  *     description: >
  *       Recrée le granule {id} et toute sa descendance avec leurs identifiants d'origine,
  *       à sa position (les éléments suivants sont décalés). Les mentions qui le visaient
- *       redeviennent valides. Corps = { type, granule } où granule est l'objet renvoyé par
+ *       redeviennent valides. Chaque élément garde son auteur (owner_id) s'il est encore
+ *       membre du projet ; sinon il revient à l'utilisateur qui restaure. Corps = { type, granule } où granule est l'objet renvoyé par
  *       la structure avant la suppression (avec son parent : parent_pr, parent_part,
  *       parent_chapter ou parent_para).
  *     security:
@@ -660,7 +702,7 @@ async function accessibleParentProject(
  *       404:
  *         description: Projet ou parent introuvable ou inaccessible
  *       409:
- *         description: Identifiant déjà utilisé, ou un élément du même nom existe dans le parent
+ *         description: Un identifiant (du granule ou de son contenu) est déjà utilisé ou en double, ou un élément du même nom existe dans le parent
  */
 export async function POST(request: NextRequest, context: RouteParams) {
     try {
@@ -675,9 +717,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
             return errorResponse("Données de restauration invalides", parsed.error.issues.map((i) => i.message).join(", "), 400);
         }
         const restore = parsed.data;
-        const plan = restorePlan(restore, userId);
+        const plan = restorePlan(restore);
         if (!OBJECT_ID.test(id) || rootIdOf(restore) !== id) {
             return errorResponse("Identifiant invalide", undefined, 400);
+        }
+        const ids = idsInTree(restore);
+        if (new Set(ids).size !== ids.length) {
+            return errorResponse("Identifiant en double dans l'élément à restaurer", undefined, 409);
         }
 
         const projects = await prisma.project.findMany({
@@ -688,22 +734,34 @@ export async function POST(request: NextRequest, context: RouteParams) {
                     { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
                 ]
             },
-            select: { pr_id: true },
+            select: {
+                pr_id: true,
+                owner_id: true,
+                invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true } },
+            },
         });
         if (projects.length === 0) return notFoundResponse("Projet non trouvé");
 
         const projectId = await accessibleParentProject(restore.type, plan.parentId, projects.map((p) => p.pr_id));
         if (!projectId) return notFoundResponse("Élément parent non trouvé");
 
-        if (await findGranuleById(id)) return errorResponse("Cet élément existe déjà", undefined, 409);
+        // Tout le contenu, pas seulement la racine : sinon un identifiant déjà pris
+        // ferait échouer la création (500) au lieu d'un refus explicite.
+        if (await anyIdInUse(ids)) return errorResponse("Cet élément existe déjà", undefined, 409);
         if (await plan.sameName()) {
             return errorResponse("Un élément portant ce nom existe déjà à cet endroit", undefined, 409);
         }
 
+        // L'auteur d'origine est gardé s'il est toujours membre du projet ; sinon, qui restaure
+        const project = projects.find((p) => p.pr_id === projectId)!;
+        const members = new Set([project.owner_id, ...project.invitations.map((i) => i.guest_id)]);
+        const ownerFor: OwnerFor = (originalOwnerId) =>
+            originalOwnerId && members.has(originalOwnerId) ? originalOwnerId : userId;
+
         // Libérer la position d'origine, puis recréer (en cas d'échec, refermer le trou)
         await plan.shift();
         try {
-            await plan.create();
+            await plan.create(ownerFor);
         } catch (error) {
             await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
             throw error;

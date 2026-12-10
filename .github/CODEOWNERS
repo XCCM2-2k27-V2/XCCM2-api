@@ -1,0 +1,3 @@
+# Toute pull request vers main doit être approuvée par cette personne
+# (règle « Require review from Code Owners » de la protection de main).
+* @Yannickdobr
