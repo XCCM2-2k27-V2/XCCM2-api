@@ -262,12 +262,75 @@ model Notion {
   // Historique collaboratif
   revisions GranuleRevision[]
 
+  // Graphe de connaissances : mentions faites par cette notion
+  outgoing_links NotionLink[] @relation("NotionLinkSource")
+
   //Contraintes d'unicité
   @@unique([parent_para, notion_name])
   @@unique([parent_para, notion_number])
   @@index([parent_para])
   @@index([owner_id])
   @@map("notions")
+}
+
+/// Mention d'une notion (cible) dans le contenu d'une autre (source) : graphe de connaissances.
+/// Index dérivé du HTML de la source, resynchronisé à chaque enregistrement de son contenu
+/// (PATCH /api/projects/{pr_name}/granules/{id}). La cible n'est volontairement pas une
+/// relation : un lien vers une notion supprimée est conservé pour être signalé comme rompu.
+model NotionLink {
+  link_id    String   @id @default(auto()) @map("_id") @db.ObjectId
+  source_id  String   @db.ObjectId
+  source     Notion   @relation("NotionLinkSource", fields: [source_id], references: [notion_id], onDelete: Cascade)
+  target_id  String   @db.ObjectId
+  project_id String   @db.ObjectId
+  created_at DateTime @default(now())
+
+  @@unique([source_id, target_id])
+  @@index([target_id])
+  @@index([project_id])
+  @@map("notion_links")
+}
+
+/// Corbeille. Avant de supprimer un granule, DELETE /granules/{id} range ici un
+/// document par élément supprimé (DeletedGranule) et un par révision de ses notions
+/// (DeletedRevision), reliés par root_id, l'identifiant de l'élément dont la
+/// suppression a été demandée. Chaque copie a ainsi la taille du document d'origine et
+/// tient sous la limite de 16 Mo de MongoDB, même quand l'historique complet la
+/// dépasse (les images sont en base64 dans le texte).
+/// L'annulation restaure uniquement depuis ces copies ; tout est effacé après 30 jours.
+model DeletedGranule {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  root_id      String   @db.ObjectId // élément dont la suppression a été demandée
+  granule_id   String   @unique @db.ObjectId
+  granule_type String // part | chapter | paragraph | notion
+  parent_id    String   @db.ObjectId
+  data         Json // champs de l'élément, sans ses enfants ni son document collaboratif
+  ydoc         Bytes? // document collaboratif, gardé en binaire
+  project_id   String   @db.ObjectId
+  deleted_by   String   @db.ObjectId
+  deleted_at   DateTime
+
+  @@index([root_id])
+  @@index([deleted_at])
+  @@map("deleted_granules")
+}
+
+/// Révision d'une notion supprimée (voir DeletedGranule), identifiant d'origine compris.
+model DeletedRevision {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  root_id        String   @db.ObjectId
+  revision_id    String   @unique @db.ObjectId
+  notion_id      String   @db.ObjectId
+  project_id     String   @db.ObjectId
+  author_id      String   @db.ObjectId
+  content_before String
+  content_after  String
+  created_at     DateTime
+  deleted_at     DateTime
+
+  @@index([root_id])
+  @@index([deleted_at])
+  @@map("deleted_revisions")
 }
 
 // 1. Définition de l'énumération (Note: MongoDB supporte les enums via Prisma)
