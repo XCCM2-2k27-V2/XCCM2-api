@@ -721,3 +721,23 @@ model LearningActivity {
   @@index([notion_id]) // notions les plus lues
   @@map("learning_activities")
 }
+
+// Suivi persistant des exécutions de l'agent de création de cours.
+model AgentExecution {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  projectName String
+  ownerId     String?  @db.ObjectId
+  prompt      String
+  status      String   @default("planning")
+  currentStep Int      @default(0)
+  steps       Json
+  result      Json?
+  error       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  completedAt DateTime?
+
+  @@index([projectName])
+  @@index([ownerId, updatedAt])
+  @@map("agent_executions")
+}
