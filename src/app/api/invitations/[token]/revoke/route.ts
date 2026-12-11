@@ -22,6 +22,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { cacheService } from "@/services/cache-service";
 import {
     successResponse,
     errorResponse,
@@ -73,6 +74,12 @@ export async function DELETE(
         await prisma.invitation.delete({
             where: { id: invitation.id },
         });
+
+        // Les listes de projets de l'hôte et de l'invité ont changé : on vide leur cache
+        await Promise.all([
+            cacheService.del(`projects:user:${invitation.host_id}`),
+            cacheService.del(`projects:user:${invitation.guest_id}`),
+        ]);
 
         return successResponse(
             "Invitation révoquée avec succès",
