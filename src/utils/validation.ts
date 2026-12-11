@@ -476,3 +476,70 @@ export const userSettingsSchema = z.object({
         .enum(SUPPORTED_LANGUAGES, "Langue non prise en charge (valeurs possibles : fr, en)")
         .optional(),
 }).passthrough();
+
+// ============================================================================
+// INTÉGRATION XCSM (MODULE 10 / P9)
+// ============================================================================
+
+/**
+ * Identifiants externes possibles envoyés par XCSM sur un élément de structure
+ */
+export const xcsmExternalIdentifiersSchema = z.object({
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+    source: z.string().trim().min(1).optional(),
+}).passthrough();
+
+export const xcsmNotionSchema = z.object({
+    notion_name: z.string().trim().min(1, "Le nom de la notion est requis").max(200),
+    notion_number: z.number().int().positive().optional(),
+    notion_content: z.string().trim().optional(),
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+}).passthrough();
+
+export const xcsmParagraphSchema = z.object({
+    para_name: z.string().trim().min(1, "Le nom du paragraphe est requis").max(200),
+    para_intro: z.string().trim().optional(),
+    para_number: z.number().int().positive().optional(),
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+    notions: z.array(xcsmNotionSchema).optional(),
+}).passthrough();
+
+export const xcsmChapterSchema = z.object({
+    chapter_title: z.string().trim().min(1, "Le titre du chapitre est requis").max(200),
+    chapter_intro: z.string().trim().optional(),
+    chapter_number: z.number().int().positive().optional(),
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+    paragraphs: z.array(xcsmParagraphSchema).optional(),
+}).passthrough();
+
+export const xcsmPartSchema = z.object({
+    part_title: z.string().trim().min(1, "Le titre de la partie est requis").max(200),
+    part_intro: z.string().trim().optional(),
+    part_number: z.number().int().positive().optional(),
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+    chapters: z.array(xcsmChapterSchema).optional(),
+}).passthrough();
+
+/**
+ * Payload d'importation / création en masse depuis XCSM
+ */
+export const xcsmBulkImportSchema = z.object({
+    source: z.string().trim().min(1).optional(),
+    xcsm_id: z.string().trim().min(1).optional(),
+    externalId: z.string().trim().min(1).optional(),
+    external_id: z.string().trim().min(1).optional(),
+    overwrite: z.boolean().optional(),
+    parts: z.array(xcsmPartSchema).min(1, "Au moins une partie est requise pour l'import XCSM"),
+}).passthrough();
+
+export type XcsmBulkImportInput = z.infer<typeof xcsmBulkImportSchema>;
