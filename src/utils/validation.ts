@@ -423,13 +423,37 @@ export const enrollClassroomSchema = z.object({
     join_code: z.string().trim().min(3, "Le code est trop court").max(12, "Le code est trop long"),
 });
 
+// ============================================================================
+// OBJECTIFS D'APPRENTISSAGE (parcours étudiant, P6)
+// ============================================================================
+
+export const MAX_OBJECTIVES_PER_GRANULE = 20;
+
+/** Un objectif : identifiant stable (référencé par Exercise.settings.objectiveIds) et libellé. */
+export const learningObjectiveSchema = z.object({
+    id: z.string().trim().min(1, "Identifiant d'objectif manquant").max(64, "Identifiant d'objectif trop long"),
+    label: z.string().trim().min(1, "Le libellé de l'objectif est vide").max(300, "Le libellé de l'objectif ne peut pas dépasser 300 caractères"),
+});
+
+/** Objectifs d'une partie ou d'un chapitre : liste complète, identifiants uniques. */
+export const learningObjectivesSchema = z
+    .array(learningObjectiveSchema)
+    .max(MAX_OBJECTIVES_PER_GRANULE, `${MAX_OBJECTIVES_PER_GRANULE} objectifs au maximum`)
+    .refine((list) => new Set(list.map((o) => o.id)).size === list.length, "Deux objectifs ont le même identifiant");
+
 /**
- * Réglages d'un exercice : barème (points) et seuil de réussite propre (%), les autres clés
- * (isBlocking, maxAttempts…) restant libres.
+ * Réglages d'un exercice : barème (points), seuil de réussite propre (%), point d'étape
+ * (isBlocking) et objectifs évalués (objectiveIds) ; les autres clés (maxAttempts…) restent libres.
  */
 export const exerciseSettingsSchema = z.object({
     points: z.number().positive("Le barème doit être positif").max(1000, "Le barème ne peut pas dépasser 1000 points").optional(),
     passThreshold: z.number().int("Le seuil doit être un nombre entier").min(1, "Le seuil doit être d'au moins 1 %").max(100, "Le seuil ne peut pas dépasser 100 %").nullable().optional(),
+    isBlocking: z.boolean().optional(),
+    objectiveIds: z
+        .array(z.string().trim().min(1).max(64))
+        .max(MAX_OBJECTIVES_PER_GRANULE, `${MAX_OBJECTIVES_PER_GRANULE} objectifs au maximum par exercice`)
+        .transform((ids) => [...new Set(ids)])
+        .optional(),
 }).passthrough();
 
 export const createExerciseSchema = z.object({

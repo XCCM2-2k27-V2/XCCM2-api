@@ -221,3 +221,70 @@ export async function POST(request: NextRequest, context: RouteParams) {
         return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);
     }
 }
+
+/**
+ * @openapi
+ * /api/classrooms/{classId}/activity:
+ *   get:
+ *     tags:
+ *       - Classrooms
+ *     summary: Position de lecture de l'étudiant (parcours étudiant)
+ *     description: >
+ *       Dernière notion lue par l'étudiant connecté dans un cours de la classe, d'après le journal
+ *       d'activité (aucune donnée supplémentaire n'est stockée). Sert à « reprendre là où on s'est arrêté ».
+ *       Renvoie `position: null` si rien n'a été lu, ou pour l'enseignant (non suivi).
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: classId
+ *         required: true
+ *         schema: { type: string }
+ *       - in: query
+ *         name: doc_id
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200:
+ *         description: "{ position: { notion_id, last_seen } | null }"
+ *       403:
+ *         description: L'utilisateur n'est pas inscrit à la classe
+ */
+export async function GET(request: NextRequest, context: RouteParams) {
+    try {
+        const userId = request.headers.get("x-user-id");
+        if (!userId) return unauthorizedResponse("Utilisateur non authentifié");
+
+        const { classId } = await context.params;
+        if (!objectId.safeParse(classId).success) return notFoundResponse("Classe non trouvée");
+        const docId = new URL(request.url).searchParams.get("doc_id");
+        if (!docId || !objectId.safeParse(docId).success) {
+            return errorResponse("doc_id est requis", undefined, 400);
+        }
+
+        const classroom = await prisma.classroom.findUnique({
+            where: { id: classId },
+            select: { teacher_id: true },
+        });
+        if (!classroom) return notFoundResponse("Classe non trouvée");
+        if (classroom.teacher_id === userId) return successResponse("Position de lecture", { position: null });
+
+        const enrollment = await prisma.enrollment.findUnique({
+            where: { student_id_classroom_id: { student_id: userId, classroom_id: classId } },
+            select: { id: true },
+        });
+        if (!enrollment) return forbiddenResponse("Vous n'êtes pas inscrit à cette classe");
+
+        const last = await prisma.learningActivity.findFirst({
+            where: { student_id: userId, classroom_id: classId, doc_id: docId, type: "NOTION_READ" },
+            orderBy: { last_seen: "desc" },
+            select: { notion_id: true, last_seen: true },
+        });
+        return successResponse("Position de lecture", {
+            position: last?.notion_id ? { notion_id: last.notion_id, last_seen: last.last_seen } : null,
+        });
+    } catch (error) {
+        console.error("Erreur lecture de la position:", error);
+        return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);
+    }
+}
