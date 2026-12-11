@@ -183,6 +183,9 @@ model Part {
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id])
 
+  // Objectifs d'apprentissage de la partie (parcours étudiant, P6)
+  objectives LearningObjective[]
+
   //A part has one or more chapters
 
   chapters Chapter[]
@@ -208,6 +211,9 @@ model Chapter {
 
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id])
+
+  // Objectifs d'apprentissage du chapitre (parcours étudiant, P6)
+  objectives LearningObjective[]
 
   //A chapter has one or more paragraphs
   paragraphs Paragraph[]
@@ -691,9 +697,23 @@ model Exercise {
 model Submission {
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
   answers      Json // Réponses soumises
-  score        Float? // Note
+  score        Float? // Note retenue ; null tant que la correction n'est pas validée
   feedback     String? // Commentaire global
   submitted_at DateTime @default(now())
+
+  // Correction (parcours étudiant, P6). Invariant : score = null <=> status = PENDING_REVIEW.
+  // null sur les soumissions antérieures à ce champ (déduire alors l'état de score).
+  status      SubmissionStatus?
+  // Classe dans laquelle la tentative a été faite (null : lecteur public, hors classe)
+  classroom_id String?  @db.ObjectId
+  // Proposition de l'IA pour les QRO/QROA, en attente de validation par l'enseignant
+  ai_score    Float?
+  ai_feedback String?
+  // Dernière validation ou révision par l'enseignant
+  reviewed_by String?   @db.ObjectId
+  reviewed_at DateTime?
+  // Notes précédentes, ajoutées à chaque validation ou révision
+  grade_history GradeChange[]
 
   // Relations
   student_id String @db.ObjectId
@@ -703,6 +723,7 @@ model Submission {
   exercise    Exercise @relation(fields: [exercise_id], references: [id], onDelete: Cascade)
   @@index([student_id])
   @@index([exercise_id])
+  @@index([classroom_id, status])
   @@map("submissions")
 }
 
@@ -754,6 +775,30 @@ model ProjectRevision {
 // Journal de lecture des étudiants dans le lecteur de classe.
 // Les exercices et devoirs ne sont pas dupliqués ici : ils sont datés
 // dans Submission et AssignmentSubmission.
+/// Objectif d'apprentissage d'une partie ou d'un chapitre (P6).
+/// id : identifiant stable généré à la création, référencé par Exercise.settings.objectiveIds.
+type LearningObjective {
+  id    String
+  label String
+}
+
+/// État de correction d'une soumission d'exercice (P6).
+enum SubmissionStatus {
+  AUTO_GRADED // notée automatiquement (QCU, QCM, trous, QRO exacte, CODE, ou IA hors classe)
+  PENDING_REVIEW // en attente de validation par l'enseignant (score = null)
+  GRADED // note validée ou révisée par l'enseignant
+}
+
+/// Note remplacée lors d'une validation ou d'une révision (P6).
+type GradeChange {
+  score       Float?
+  feedback    String?
+  status      SubmissionStatus?
+  changed_by  String
+  changed_at  DateTime
+  reason      String?
+}
+
 enum ActivityType {
   DOCUMENT_OPEN // ouverture d'un cours de la classe
   NOTION_READ // lecture d'une notion

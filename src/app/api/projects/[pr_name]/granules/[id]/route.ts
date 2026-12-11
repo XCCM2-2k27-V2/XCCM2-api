@@ -15,6 +15,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { learningObjectivesSchema } from "@/utils/validation";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
 import {
@@ -238,6 +239,20 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         const { project, granule } = access;
 
         const body = await request.json();
+
+        // Objectifs d'apprentissage (P6) : liste complète, uniquement sur une partie ou un chapitre
+        let objectives: { id: string; label: string }[] | undefined;
+        if (body.objectives !== undefined) {
+            if (granule.type !== 'part' && granule.type !== 'chapter') {
+                return errorResponse("Les objectifs se définissent sur une partie ou un chapitre", undefined, 400);
+            }
+            const parsedObjectives = learningObjectivesSchema.safeParse(body.objectives);
+            if (!parsedObjectives.success) {
+                return errorResponse(parsedObjectives.error.issues[0]?.message ?? "Objectifs invalides", undefined, 400);
+            }
+            objectives = parsedObjectives.data;
+        }
+
         // force_ydoc: true → réécrit le CRDT depuis le HTML (restauration de version).
         // Sans ce flag on ne touche au ydoc que s'il est vide (évite d'écraser la collab live).
         const forceYdoc = body.force_ydoc === true;
@@ -251,6 +266,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     ...(body.part_title && { part_title: body.part_title }),
                     ...(newIntro !== undefined && { part_intro: newIntro }),
                     ...(body.part_number && { part_number: body.part_number }),
+                    ...(objectives !== undefined && { objectives: { set: objectives } }),
                 };
                 if (newIntro !== undefined) {
                     const ydoc = granule.data.part_ydoc as Buffer | null;
@@ -273,6 +289,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     ...(body.chapter_title && { chapter_title: body.chapter_title }),
                     ...(newIntro !== undefined && { chapter_intro: newIntro }),
                     ...(body.chapter_number && { chapter_number: body.chapter_number }),
+                    ...(objectives !== undefined && { objectives: { set: objectives } }),
                 };
                 if (newIntro !== undefined) {
                     const ydoc = (granule.data as { chapter_ydoc?: Buffer | null }).chapter_ydoc;

@@ -462,6 +462,15 @@ const swaggerOptions: swaggerJSDoc.Options = {
                         notion_name: { type: "string" },
                         notion_content: { type: "string" },
                         number: { type: "integer" },
+                        objectives: {
+                            type: "array",
+                            description: "Partie ou chapitre uniquement : liste complète des objectifs d'apprentissage (remplace l'existante)",
+                            items: {
+                                type: "object",
+                                required: ["id", "label"],
+                                properties: { id: { type: "string" }, label: { type: "string" } },
+                            },
+                        },
                     },
                 },
                 MarketplaceItem: {

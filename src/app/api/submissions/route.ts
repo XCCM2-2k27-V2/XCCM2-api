@@ -1,20 +1,49 @@
 import { NextRequest } from "next/server";
+import { z } from "zod";
 import prisma from "@/lib/prisma";
-import { 
-    successResponse, 
-    errorResponse, 
-    serverErrorResponse 
+import {
+    successResponse,
+    errorResponse,
+    forbiddenResponse,
+    notFoundResponse,
+    serverErrorResponse,
+    unauthorizedResponse,
 } from "@/utils/api-response";
 import { HfInference } from "@huggingface/inference";
+import { getExerciseMaxPoints } from "@/lib/analytics/scoring";
+import {
+    collectGranuleIds,
+    computeLearningPathProgress,
+    exercisesInGranulesWhere,
+    gradingFields,
+    projectIdTreeSelect,
+    type SubmissionStatusValue,
+} from "@/lib/learning-path";
 
 /**
  * @openapi
+ * components:
+ *   schemas:
+ *     SubmissionGrading:
+ *       type: object
+ *       description: Champs de notation calculés avec les règles partagées (src/lib/analytics/scoring.ts)
+ *       properties:
+ *         status: { type: string, enum: [AUTO_GRADED, PENDING_REVIEW, GRADED] }
+ *         maxPoints: { type: number, description: "Barème de l'exercice" }
+ *         passThreshold: { type: number, description: "Seuil de réussite appliqué, en %" }
+ *         percent: { type: number, nullable: true, description: "Score en % du barème ; null si en attente de correction" }
+ *         passed: { type: boolean, nullable: true, description: "Réussi (isPassed) ; null si en attente de correction" }
  * /api/submissions:
  *   get:
  *     tags:
  *       - Exercises
  *     summary: Récupérer les soumissions
- *     description: Retourne l'historique des tentatives d'un étudiant pour un exercice ou un projet.
+ *     description: >
+ *       Sans `review` : historique des tentatives de l'utilisateur, pour un exercice ou un projet.
+ *       Chaque soumission porte `status`, `percent` et `passed`. Avec `project_id`, la réponse contient
+ *       aussi `progress` (points d'étape, échecs répétés, notions à réviser).
+ *       Avec `review` (enseignant de la classe uniquement) : soumissions des inscrits de la classe
+ *       à corriger (`pending`), déjà notées (`graded`) ou toutes (`all`), avec la proposition de l'IA.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -24,26 +53,26 @@ import { HfInference } from "@huggingface/inference";
  *       - in: query
  *         name: project_id
  *         schema: { type: string }
+ *       - in: query
+ *         name: classroom_id
+ *         schema: { type: string }
+ *         description: "Classe de lecture : applique son seuil de réussite. Obligatoire avec review."
+ *       - in: query
+ *         name: review
+ *         schema: { type: string, enum: [pending, graded, all] }
  *     responses:
  *       200:
  *         description: Liste des soumissions
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success: { type: boolean }
- *                 data:
- *                   type: object
- *                   properties:
- *                     submissions:
- *                       type: array
- *                       items: { $ref: '#/components/schemas/Submission' }
+ *       403:
+ *         description: Classe non accessible (review réservé à l'enseignant)
  *   post:
  *     tags:
  *       - Exercises
  *     summary: Soumettre un exercice
- *     description: Envoie les réponses d'un étudiant pour correction (auto-gradée ou IA).
+ *     description: >
+ *       Corrige automatiquement QCU, QCM, textes à trous et QRO exactes. En classe (`classroom_id`),
+ *       une QRO non exacte ou une QROA reçoit une proposition de note de l'IA et reste en attente
+ *       de validation par l'enseignant (`status = PENDING_REVIEW`, `score = null`).
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -56,65 +85,172 @@ import { HfInference } from "@huggingface/inference";
  *             properties:
  *               exercise_id: { type: string }
  *               answers: { type: object, description: "Réponses formatées selon le type d'exercice" }
+ *               classroom_id: { type: string, description: "Classe dans laquelle l'exercice est fait (lecteur de classe)" }
  *     responses:
  *       201:
- *         description: Soumission réussie (retourne le score et le feedback)
+ *         description: Soumission enregistrée (score, feedback, status, percent, passed)
+ *   patch:
+ *     tags:
+ *       - Exercises
+ *     summary: Valider ou réviser la note d'une soumission (enseignant)
+ *     description: >
+ *       Valide la proposition de l'IA (`accept_ai`) ou fixe une note (`score`), puis passe la soumission
+ *       en `GRADED`. Sur une soumission déjà notée, c'est une révision : l'ancienne note est conservée
+ *       dans `grade_history`. Réservé à l'enseignant de la classe de la soumission.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [submission_id]
+ *             properties:
+ *               submission_id: { type: string }
+ *               classroom_id: { type: string, description: "Obligatoire si la soumission n'a pas de classe enregistrée" }
+ *               accept_ai: { type: boolean, description: "Retenir la note proposée par l'IA" }
+ *               score: { type: number, minimum: 0, description: "Note dans le barème de l'exercice" }
+ *               feedback: { type: string, nullable: true }
+ *               reason: { type: string, description: "Motif d'une révision" }
+ *     responses:
+ *       200:
+ *         description: Note enregistrée
+ *       400:
+ *         description: Note absente ou hors barème, ou pas de proposition IA à valider
+ *       403:
+ *         description: Réservé à l'enseignant de la classe
+ *       404:
+ *         description: Soumission introuvable dans cette classe
  */
+
+const objectId = z.string().regex(/^[a-f0-9]{24}$/i, "Identifiant invalide");
+
+type ClassroomContext = { id: string; teacher_id: string; pass_threshold: number | null };
+
+/** Exercices des cours de la classe (identifiants). */
+async function classroomExerciseIds(classroomId: string): Promise<string[]> {
+    const links = await prisma.classroomProject.findMany({
+        where: { classroom_id: classroomId },
+        select: { project: { select: projectIdTreeSelect } },
+    });
+    const projects = links.map((l) => l.project).filter(Boolean);
+    if (projects.length === 0) return [];
+    const exercises = await prisma.exercise.findMany({
+        where: exercisesInGranulesWhere(collectGranuleIds(projects)),
+        select: { id: true },
+    });
+    return exercises.map((e) => e.id);
+}
+
+async function isEnrolled(studentId: string, classroomId: string): Promise<boolean> {
+    const enrollment = await prisma.enrollment.findUnique({
+        where: { student_id_classroom_id: { student_id: studentId, classroom_id: classroomId } },
+        select: { id: true },
+    });
+    return !!enrollment;
+}
+
+/** Champs réservés à l'enseignant : la proposition de l'IA n'est pas montrée à l'étudiant avant validation. */
+function forStudent<T extends Record<string, unknown>>(submission: T) {
+    const { ai_score, ai_feedback, reviewed_by, grade_history, ...rest } = submission;
+    void ai_score; void ai_feedback; void reviewed_by;
+    return { ...rest, revised: Array.isArray(grade_history) && grade_history.length > 0 };
+}
+
 export async function GET(request: NextRequest) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
         const { searchParams } = new URL(request.url);
-        const exerciseId = searchParams.get('exercise_id');
-        const projectId = searchParams.get('project_id');
+        const exerciseId = searchParams.get("exercise_id");
+        const projectId = searchParams.get("project_id");
+        const classroomId = searchParams.get("classroom_id");
+        const review = searchParams.get("review");
 
-        const filter: any = { student_id: userId };
-
-        if (exerciseId) {
-            filter.exercise_id = exerciseId;
+        // Classe éventuelle : son seuil s'applique ; elle doit être accessible à l'utilisateur.
+        let classroom: ClassroomContext | null = null;
+        if (classroomId) {
+            if (!objectId.safeParse(classroomId).success) return notFoundResponse("Classe non trouvée");
+            classroom = await prisma.classroom.findUnique({
+                where: { id: classroomId },
+                select: { id: true, teacher_id: true, pass_threshold: true },
+            });
+            if (!classroom) return notFoundResponse("Classe non trouvée");
+            if (classroom.teacher_id !== userId && !(await isEnrolled(userId, classroom.id))) {
+                return forbiddenResponse("Vous n'êtes pas inscrit à cette classe");
+            }
         }
 
-        // Si project_id est fourni, récupérer les soumissions pour tous les exercices de ce projet
+        // ═══════ FILE DE CORRECTION (enseignant) ═══════
+        if (review) {
+            if (!["pending", "graded", "all"].includes(review)) {
+                return errorResponse("review doit valoir pending, graded ou all", undefined, 400);
+            }
+            if (!classroom) return errorResponse("classroom_id est requis avec review", undefined, 400);
+            if (classroom.teacher_id !== userId) return forbiddenResponse("Réservé à l'enseignant de la classe");
+
+            const enrollments = await prisma.enrollment.findMany({
+                where: { classroom_id: classroom.id },
+                select: { student_id: true },
+            });
+            let exerciseIds = await classroomExerciseIds(classroom.id);
+            if (exerciseId) exerciseIds = exerciseIds.filter((id) => id === exerciseId);
+
+            const submissions = await prisma.submission.findMany({
+                where: {
+                    student_id: { in: enrollments.map((e) => e.student_id) },
+                    exercise_id: { in: exerciseIds },
+                    // Une tentative faite dans une autre classe ne concerne pas cet enseignant
+                    OR: [{ classroom_id: classroom.id }, { classroom_id: null }],
+                    ...(review === "pending" && { score: null }),
+                    ...(review === "graded" && { score: { not: null } }),
+                },
+                orderBy: { submitted_at: review === "pending" ? "asc" : "desc" },
+                include: {
+                    exercise: { select: { id: true, type: true, title: true, description: true, parameters: true, settings: true } },
+                    student: { select: { user_id: true, firstname: true, lastname: true, email: true } },
+                },
+            });
+
+            return successResponse("Soumissions de la classe récupérées", {
+                submissions: submissions.map((s) => ({
+                    ...s,
+                    ...gradingFields(s, s.exercise.settings, classroom!.pass_threshold),
+                })),
+            });
+        }
+
+        // ═══════ HISTORIQUE DE L'ÉTUDIANT ═══════
+        const filter: Record<string, unknown> = { student_id: userId };
+        if (exerciseId) filter.exercise_id = exerciseId;
+
+        // Exercices du projet : pour filtrer les soumissions et calculer la progression
+        let projectExercises: {
+            id: string; title: string; type: string; settings: unknown;
+            notion_id: string | null; para_id: string | null; chapter_id: string | null;
+            part_id: string | null; project_id: string | null;
+        }[] | null = null;
+
         if (projectId) {
             const project = await prisma.project.findUnique({
                 where: { pr_id: projectId },
-                include: {
-                    parts: {
-                        include: {
-                            chapters: {
-                                include: {
-                                    paragraphs: {
-                                        include: { notions: true }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                select: projectIdTreeSelect,
             });
 
             if (project) {
-                const partIds = project.parts.map((p: any) => p.part_id);
-                const chapterIds = project.parts.flatMap((p: any) => p.chapters.map((c: any) => c.chapter_id));
-                const paraIds = project.parts.flatMap((p: any) => p.chapters.flatMap((c: any) => c.paragraphs.map((pa: any) => pa.para_id)));
-                const notionIds = project.parts.flatMap((p: any) => p.chapters.flatMap((c: any) => c.paragraphs.flatMap((pa: any) => pa.notions.map((n: any) => n.notion_id))));
-
-                // Trouver tous les exerciseIds liés à ce projet
-                const exercisesInProject = await prisma.exercise.findMany({
-                    where: {
-                        OR: [
-                            { project_id: projectId },
-                            { part_id: { in: partIds } },
-                            { chapter_id: { in: chapterIds } },
-                            { para_id: { in: paraIds } },
-                            { notion_id: { in: notionIds } },
-                        ]
+                projectExercises = await prisma.exercise.findMany({
+                    where: exercisesInGranulesWhere(collectGranuleIds([project])),
+                    orderBy: { order: "asc" },
+                    select: {
+                        id: true, title: true, type: true, settings: true,
+                        notion_id: true, para_id: true, chapter_id: true, part_id: true, project_id: true,
                     },
-                    select: { id: true }
                 });
-
-                filter.exercise_id = { in: exercisesInProject.map(e => e.id) };
+                filter.exercise_id = exerciseId
+                    ? (projectExercises.some((e) => e.id === exerciseId) ? exerciseId : { in: [] })
+                    : { in: projectExercises.map((e) => e.id) };
             }
         }
 
@@ -123,12 +259,23 @@ export async function GET(request: NextRequest) {
             orderBy: { submitted_at: "desc" },
             include: {
                 exercise: {
-                    select: { id: true, type: true, title: true }
+                    select: { id: true, type: true, title: true, settings: true }
                 }
             }
         });
 
-        return successResponse("Soumissions récupérées", { submissions });
+        const threshold = classroom?.pass_threshold ?? null;
+        const data: Record<string, unknown> = {
+            submissions: submissions.map((s) => ({
+                ...forStudent(s),
+                ...gradingFields(s, s.exercise.settings, threshold),
+            })),
+        };
+        if (projectExercises) {
+            data.progress = computeLearningPathProgress(projectExercises, submissions, threshold);
+        }
+
+        return successResponse("Soumissions récupérées", data);
 
     } catch (error) {
         console.error("Erreur récupération soumissions:", error);
@@ -137,9 +284,60 @@ export async function GET(request: NextRequest) {
 }
 
 /**
+ * Proposition de note par l'IA (Hugging Face, comme aujourd'hui ; à brancher sur le point
+ * d'accès unique src/lib/ai/provider.ts quand il existera, module P5).
+ * @returns null si l'IA n'est pas configurée ou a échoué
+ */
+async function proposeAiGrade(input: {
+    question: string;
+    expected: string;
+    answer: string;
+    maxPoints: number;
+}): Promise<{ score: number; feedback: string } | null> {
+    const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN;
+    if (!apiKey) return null;
+    try {
+        const hf = new HfInference(apiKey);
+        const prompt = `<s>[INST] Tu es un correcteur automatique expert.
+Évalue la réponse de l'étudiant par rapport à la réponse attendue pour la question donnée.
+Donne un score sur ${input.maxPoints} et un feedback constructif en français.
+
+QUESTION : ${input.question}
+RÉPONSE ATTENDUE (CONCEPTS CLÉS) : ${input.expected}
+RÉPONSE ÉTUDIANT : ${input.answer}
+
+FORMAT JSON STRICT :
+{
+  "score": number,
+  "feedback": "string"
+} [/INST]`;
+
+        const response = await hf.textGeneration({
+            model: "mistralai/Mistral-7B-Instruct-v0.2",
+            inputs: prompt,
+            parameters: { max_new_tokens: 500, temperature: 0.1, return_full_text: false }
+        });
+
+        const raw = response.generated_text || "{}";
+        const jsonMatch = raw.match(/\{[\s\S]*\}/);
+        const result = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
+        const score = Number(result.score);
+        if (!Number.isFinite(score)) return null;
+        return {
+            score: Math.round(Math.min(input.maxPoints, Math.max(0, score)) * 100) / 100,
+            feedback: String(result.feedback || "Évaluation terminée."),
+        };
+    } catch (e) {
+        console.error("Erreur proposition de note IA:", e);
+        return null;
+    }
+}
+
+const PENDING_FEEDBACK = "📝 Réponse enregistrée. Votre enseignant validera la note.";
+
+/**
  * POST: Soumettre une réponse à un exercice
- * Body: { exercise_id, answers }
- * Auto-correction pour QCU, QCM, QRO, FILL_BLANKS
+ * Body: { exercise_id, answers, classroom_id? }
  */
 export async function POST(request: NextRequest) {
     try {
@@ -147,7 +345,7 @@ export async function POST(request: NextRequest) {
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
         const body = await request.json();
-        const { exercise_id, answers } = body;
+        const { exercise_id, answers, classroom_id } = body;
 
         if (!exercise_id || answers === undefined) {
             return errorResponse("exercise_id et answers sont requis", undefined, 400);
@@ -159,6 +357,27 @@ export async function POST(request: NextRequest) {
         });
 
         if (!exercise) return errorResponse("Exercice non trouvé", undefined, 404);
+
+        // Classe de la tentative : seul un inscrit y soumet ; l'enseignant qui teste reste hors classe.
+        let classroom: ClassroomContext | null = null;
+        if (classroom_id !== undefined && classroom_id !== null) {
+            if (typeof classroom_id !== "string" || !objectId.safeParse(classroom_id).success) {
+                return notFoundResponse("Classe non trouvée");
+            }
+            const found = await prisma.classroom.findUnique({
+                where: { id: classroom_id },
+                select: { id: true, teacher_id: true, pass_threshold: true },
+            });
+            if (!found) return notFoundResponse("Classe non trouvée");
+            if (found.teacher_id !== userId) {
+                if (!(await isEnrolled(userId, found.id))) return forbiddenResponse("Vous n'êtes pas inscrit à cette classe");
+                if (!(await classroomExerciseIds(found.id)).includes(exercise.id)) {
+                    return notFoundResponse("Cet exercice ne fait pas partie des cours de la classe");
+                }
+                classroom = found;
+            }
+        }
+        const inClassroom = classroom !== null;
 
         // Nombre de tentatives déjà effectuées
         const existingCount = await prisma.submission.count({
@@ -173,18 +392,21 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // ═══════ AUTO-CORRECTION ═══════
+        // ═══════ CORRECTION ═══════
         let score: number | null = null;
         let feedback: string | null = null;
+        let aiScore: number | null = null;
+        let aiFeedback: string | null = null;
+        let forcePending = false;
         const params = exercise.parameters as any;
-        const maxPoints = settings?.points || 10;
+        const maxPoints = getExerciseMaxPoints(settings);
+        const isLastAttempt = settings?.maxAttempts ? (existingCount + 1 >= settings.maxAttempts) : true;
 
         switch (exercise.type) {
             case 'QCU': {
                 const selectedId = answers.selectedOptionId;
                 const correctOption = params.options?.find((o: any) => o.isCorrect);
                 const isCorrect = selectedId === correctOption?.id;
-                const isLastAttempt = settings?.maxAttempts ? (existingCount + 1 >= settings.maxAttempts) : true;
 
                 score = isCorrect ? maxPoints : 0;
                 feedback = isCorrect
@@ -202,7 +424,7 @@ export async function POST(request: NextRequest) {
                 const wrongSelected = selectedIds.filter((id: string) => !correctIds.includes(id)).length;
                 const totalCorrect = correctIds.length;
                 // Score partiel : chaque bonne réponse vaut des points, chaque mauvaise en retire
-                const rawScore = Math.max(0, (correctSelected - wrongSelected) / totalCorrect);
+                const rawScore = totalCorrect > 0 ? Math.max(0, (correctSelected - wrongSelected) / totalCorrect) : 0;
                 score = Math.round(rawScore * maxPoints * 100) / 100;
                 feedback = score === maxPoints
                     ? "✅ Toutes les bonnes réponses !"
@@ -214,17 +436,34 @@ export async function POST(request: NextRequest) {
                 const studentAnswer = (answers.text || '').trim();
                 const expected = (params.expectedAnswer || '').trim();
                 const caseSensitive = params.caseSensitive || false;
-                const isCorrect = caseSensitive
+                const isExact = caseSensitive
                     ? studentAnswer === expected
                     : studentAnswer.toLowerCase() === expected.toLowerCase();
-                const isLastAttempt = settings?.maxAttempts ? (existingCount + 1 >= settings.maxAttempts) : true;
 
-                score = isCorrect ? maxPoints : 0;
-                feedback = isCorrect
-                    ? "✅ Bonne réponse !"
-                    : isLastAttempt
+                // Réponse exacte ou vide : notée tout de suite, sans IA
+                if (isExact || !studentAnswer) {
+                    score = isExact ? maxPoints : 0;
+                    feedback = isExact ? "✅ Bonne réponse !" : "❌ Aucune réponse fournie.";
+                    break;
+                }
+
+                // Sinon : l'IA évalue le sens, pas les mots
+                const proposal = await proposeAiGrade({ question: exercise.title, expected, answer: studentAnswer, maxPoints });
+                if (inClassroom) {
+                    forcePending = true;
+                    aiScore = proposal?.score ?? null;
+                    aiFeedback = proposal?.feedback ?? null;
+                    feedback = PENDING_FEEDBACK;
+                } else if (proposal) {
+                    score = proposal.score;
+                    feedback = `🤖 (IA) ${proposal.feedback}`;
+                } else {
+                    // Hors classe et sans IA : comparaison exacte, comme avant
+                    score = 0;
+                    feedback = isLastAttempt
                         ? `❌ Incorrect. La réponse attendue était : "${expected}"`
                         : "❌ Incorrect. Réessayez !";
+                }
                 break;
             }
 
@@ -248,7 +487,6 @@ export async function POST(request: NextRequest) {
             case 'QROA': {
                 const studentAnswer = (answers.text || '').trim();
                 const expectedContext = (params.expectedAnswer || '').trim();
-                const questionText = exercise.title;
 
                 if (!studentAnswer) {
                     score = 0;
@@ -256,46 +494,18 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
-                const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN;
-                
-                if (!apiKey) {
+                const proposal = await proposeAiGrade({ question: exercise.title, expected: expectedContext, answer: studentAnswer, maxPoints });
+                if (inClassroom) {
+                    forcePending = true;
+                    aiScore = proposal?.score ?? null;
+                    aiFeedback = proposal?.feedback ?? null;
+                    feedback = PENDING_FEEDBACK;
+                } else if (proposal) {
+                    score = proposal.score;
+                    feedback = `🤖 (IA) ${proposal.feedback}`;
+                } else {
                     score = null;
-                    feedback = "📝 Mode Démo : Votre réponse a été soumise. L'IA n'est pas configurée pour la correction automatique.";
-                    break;
-                }
-
-                try {
-                    const hf = new HfInference(apiKey);
-                    const prompt = `<s>[INST] Tu es un correcteur automatique expert.
-Évalue la réponse de l'étudiant par rapport à la réponse attendue pour la question donnée.
-Donne un score sur ${maxPoints} et un feedback constructif en français.
-
-QUESTION : ${questionText}
-RÉPONSE ATTENDUE (CONCEPTS CLÉS) : ${expectedContext}
-RÉPONSE ÉTUDIANT : ${studentAnswer}
-
-FORMAT JSON STRICT :
-{
-  "score": number,
-  "feedback": "string"
-} [/INST]`;
-
-                    const response = await hf.textGeneration({
-                        model: "mistralai/Mistral-7B-Instruct-v0.2",
-                        inputs: prompt,
-                        parameters: { max_new_tokens: 500, temperature: 0.1, return_full_text: false }
-                    });
-
-                    const raw = response.generated_text || "{}";
-                    const jsonMatch = raw.match(/\{[\s\S]*\}/);
-                    const result = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-                    
-                    score = Math.min(maxPoints, Math.max(0, result.score || 0));
-                    feedback = `🤖 (IA) ${result.feedback || "Évaluation terminée."}`;
-                } catch (e) {
-                    console.error("Erreur correction IA QROA:", e);
-                    score = null;
-                    feedback = "📝 Erreur technique lors de la correction IA. Votre réponse sera validée par le professeur.";
+                    feedback = "📝 Votre réponse a été soumise. La correction automatique n'est pas disponible.";
                 }
                 break;
             }
@@ -313,7 +523,7 @@ FORMAT JSON STRICT :
                 }
 
                 const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN;
-                
+
                 if (!apiKey) {
                     score = null;
                     feedback = "💻 Mode Démo : Votre code a été soumis. L'évaluation IA n'est pas configurée.";
@@ -351,7 +561,7 @@ FORMAT JSON STRICT :
                     const raw = response.generated_text || "{}";
                     const jsonMatch = raw.match(/\{[\s\S]*\}/);
                     const result = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-                    
+
                     score = Math.min(maxPoints, Math.max(0, result.score || 0));
                     feedback = `🤖 (IA) ${result.feedback || "Code évalué."}`;
                 } catch (e) {
@@ -363,6 +573,10 @@ FORMAT JSON STRICT :
             }
         }
 
+        // Invariant partagé avec le suivi : score = null <=> en attente de correction
+        if (forcePending) score = null;
+        const status: SubmissionStatusValue = score === null ? "PENDING_REVIEW" : "AUTO_GRADED";
+
         const submission = await prisma.submission.create({
             data: {
                 student_id: userId,
@@ -370,22 +584,179 @@ FORMAT JSON STRICT :
                 answers,
                 score,
                 feedback,
+                status,
+                classroom_id: classroom?.id ?? null,
+                ai_score: aiScore,
+                ai_feedback: aiFeedback,
             }
         });
 
+        // Prévenir l'enseignant qu'une copie attend sa validation (sans bloquer la réponse)
+        if (status === "PENDING_REVIEW" && classroom) {
+            try {
+                await prisma.notification.create({
+                    data: {
+                        user_id: classroom.teacher_id,
+                        type: "SUBMISSION_TO_REVIEW",
+                        message: `Une réponse à « ${exercise.title} » attend votre validation.`,
+                        link: `/classrooms/${classroom.id}/submissions`,
+                    },
+                });
+            } catch (e) {
+                console.error("Notification de correction non envoyée:", e);
+            }
+        }
+
+        const grading = gradingFields(submission, exercise.settings, classroom?.pass_threshold ?? null);
         return successResponse("Réponse soumise", {
-            submission,
+            submission: { ...forStudent(submission), ...grading },
             result: {
                 score,
                 maxPoints,
                 feedback,
-                isAutoGraded: ['QCU', 'QCM', 'QRO', 'FILL_BLANKS'].includes(exercise.type),
+                status,
+                percent: grading.percent,
+                passed: grading.passed,
+                passThreshold: grading.passThreshold,
+                pendingReview: status === "PENDING_REVIEW",
+                isAutoGraded: status === "AUTO_GRADED",
                 isPerfect: score === maxPoints,
             }
         }, 201);
 
     } catch (error) {
         console.error("Erreur soumission:", error);
+        return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);
+    }
+}
+
+const reviewSchema = z.object({
+    submission_id: objectId,
+    classroom_id: objectId.optional(),
+    accept_ai: z.boolean().optional(),
+    score: z.number().min(0, "La note ne peut pas être négative").optional(),
+    feedback: z.string().trim().max(5000).nullable().optional(),
+    reason: z.string().trim().max(500).optional(),
+}).refine((d) => d.accept_ai === true || d.score !== undefined, {
+    message: "Indiquez une note (score) ou validez la proposition de l'IA (accept_ai)",
+    path: ["score"],
+});
+
+/**
+ * PATCH: Valider ou réviser la note d'une soumission (enseignant de la classe)
+ * Body: { submission_id, classroom_id?, accept_ai?, score?, feedback?, reason? }
+ */
+export async function PATCH(request: NextRequest) {
+    try {
+        const userId = request.headers.get("x-user-id");
+        if (!userId) return unauthorizedResponse("Utilisateur non authentifié");
+
+        let body: unknown;
+        try {
+            body = await request.json();
+        } catch {
+            return errorResponse("Corps JSON invalide", undefined, 400);
+        }
+        const parsed = reviewSchema.safeParse(body);
+        if (!parsed.success) {
+            return errorResponse(parsed.error.issues[0]?.message ?? "Données invalides", undefined, 400);
+        }
+        const input = parsed.data;
+
+        const submission = await prisma.submission.findUnique({
+            where: { id: input.submission_id },
+            include: { exercise: { select: { id: true, title: true, type: true, settings: true } } },
+        });
+        if (!submission) return notFoundResponse("Soumission non trouvée");
+
+        // Classe de la soumission ; une ancienne soumission sans classe se rattache à celle indiquée
+        if (submission.classroom_id && input.classroom_id && submission.classroom_id !== input.classroom_id) {
+            return notFoundResponse("Soumission non trouvée dans cette classe");
+        }
+        const classId = submission.classroom_id ?? input.classroom_id;
+        if (!classId) return errorResponse("classroom_id est requis pour cette soumission", undefined, 400);
+
+        const classroom = await prisma.classroom.findUnique({
+            where: { id: classId },
+            select: { id: true, teacher_id: true, pass_threshold: true },
+        });
+        if (!classroom) return notFoundResponse("Classe non trouvée");
+        if (classroom.teacher_id !== userId) return forbiddenResponse("Réservé à l'enseignant de la classe");
+
+        if (!submission.classroom_id) {
+            const belongs = (await isEnrolled(submission.student_id, classroom.id))
+                && (await classroomExerciseIds(classroom.id)).includes(submission.exercise_id);
+            if (!belongs) return notFoundResponse("Soumission non trouvée dans cette classe");
+        }
+
+        // Note retenue
+        const maxPoints = getExerciseMaxPoints(submission.exercise.settings);
+        let score: number;
+        if (input.score !== undefined) {
+            score = input.score;
+        } else {
+            if (submission.ai_score === null || submission.ai_score === undefined) {
+                return errorResponse("Aucune proposition de l'IA à valider : indiquez une note", undefined, 400);
+            }
+            score = submission.ai_score;
+        }
+        if (score > maxPoints) {
+            return errorResponse(`La note doit être comprise entre 0 et ${maxPoints}`, undefined, 400);
+        }
+        score = Math.round(score * 100) / 100;
+
+        let feedback: string | null;
+        if (input.feedback !== undefined) feedback = input.feedback || null;
+        else if (input.accept_ai && submission.ai_feedback) feedback = `🤖 (IA, validé par l'enseignant) ${submission.ai_feedback}`;
+        else feedback = submission.status === "PENDING_REVIEW" || submission.score === null ? null : submission.feedback;
+
+        const previousStatus = submission.status ?? (submission.score === null ? "PENDING_REVIEW" : "AUTO_GRADED");
+        const isRevision = previousStatus !== "PENDING_REVIEW";
+        const now = new Date();
+
+        const updated = await prisma.submission.update({
+            where: { id: submission.id },
+            data: {
+                score,
+                feedback,
+                status: "GRADED",
+                classroom_id: classroom.id,
+                reviewed_by: userId,
+                reviewed_at: now,
+                grade_history: {
+                    push: {
+                        score: submission.score,
+                        feedback: submission.feedback,
+                        status: previousStatus,
+                        changed_by: userId,
+                        changed_at: now,
+                        reason: input.reason ?? null,
+                    },
+                },
+            },
+        });
+
+        try {
+            await prisma.notification.create({
+                data: {
+                    user_id: submission.student_id,
+                    type: isRevision ? "GRADE_REVISED" : "SUBMISSION_GRADED",
+                    message: isRevision
+                        ? `Votre note à « ${submission.exercise.title} » a été révisée : ${score}/${maxPoints}.`
+                        : `Votre réponse à « ${submission.exercise.title} » a été corrigée : ${score}/${maxPoints}.`,
+                    link: `/classrooms/${classroom.id}`,
+                },
+            });
+        } catch (e) {
+            console.error("Notification de note non envoyée:", e);
+        }
+
+        return successResponse(isRevision ? "Note révisée" : "Note validée", {
+            submission: { ...updated, ...gradingFields(updated, submission.exercise.settings, classroom.pass_threshold) },
+            revision: isRevision,
+        });
+    } catch (error) {
+        console.error("Erreur validation de note:", error);
         return serverErrorResponse("Erreur serveur", error instanceof Error ? error.message : undefined);
     }
 }
