@@ -18,6 +18,7 @@ export interface ApiSuccessResponse<T = unknown> {
 export interface ApiErrorResponse {
     success: false;
     message: string;
+    code?: string;
     error?: string;
     errors?: Record<string, string[]>;
 }
