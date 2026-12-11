@@ -1,11 +1,11 @@
 /**
  * @fileoverview Route API pour récupérer la structure complète d'un projet
- * Optimisé avec un seul appel et cache Redis
+ * Un seul appel, toujours lu en base : le contenu est aussi écrit par Synapse
+ * pendant l'édition, et l'accès doit être revérifié à chaque lecture.
  */
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
-import { cacheService } from "@/services/cache-service";
 import {
     successResponse,
     errorResponse,
@@ -17,7 +17,6 @@ type RouteParams = {
     params: Promise<{ pr_name: string }>;
 };
 
-const CACHE_TTL = 1800; // 30 minutes
 
 /**
  * @openapi
@@ -26,7 +25,7 @@ const CACHE_TTL = 1800; // 30 minutes
  *     tags:
  *       - Projects
  *     summary: Récupérer la structure complète du projet
- *     description: Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel optimisé avec cache Redis.
+ *     description: Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -48,18 +47,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
         const { pr_name: encodedName } = await context.params;
         const pr_name = decodeURIComponent(encodedName);
 
-        const cacheKey = `project:structure:${pr_name}:${userId}`;
-
-        // 1. Essayer le cache Redis
-        const cachedStructure = await cacheService.get<any>(cacheKey);
-        if (cachedStructure) {
-            console.log(`⚡ Cache hit for project structure: ${pr_name}`);
-            return successResponse("Structure récupérée avec succès (cache)", cachedStructure);
-        }
-
-        console.log(`🐢 Cache miss for project structure: ${pr_name}, querying database...`);
-
-        // 2. Vérifier que le projet existe et appartient à l'utilisateur
+        // 1. Vérifier que le projet existe et appartient à l'utilisateur
         const projects = await prisma.project.findMany({
             where: {
                 pr_name,
@@ -84,7 +72,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
             return notFoundResponse("Projet non trouvé ou accès refusé");
         }
 
-        // 3. Récupérer TOUTE la structure en 1 seul appel (Prisma magic ✨)
+        // 2. Récupérer TOUTE la structure en 1 seul appel (Prisma magic ✨)
         const parts = await prisma.part.findMany({
             where: {
                 parent_pr: project.pr_id,
@@ -127,11 +115,6 @@ export async function GET(request: NextRequest, context: RouteParams) {
                         s + c.paragraphs.reduce((ss, para) => ss + para.notions.length, 0), 0), 0),
             }
         };
-
-        // 4. Mettre en cache
-        await cacheService.set(cacheKey, result, CACHE_TTL);
-
-        console.log(`✅ Structure loaded and cached for ${pr_name}`);
 
         return successResponse("Structure récupérée avec succès", result);
 

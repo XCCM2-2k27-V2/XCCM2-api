@@ -31,6 +31,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
+import { cacheService } from '@/services/cache-service';
 import { extractTokenFromHeader, verifyToken } from '@/lib/auth';
 
 export async function POST(
@@ -144,6 +145,8 @@ export async function POST(
                 }
             }
         }
+
+        await cacheService.del(`projects:user:${payload.userId}`);
 
         return NextResponse.json({
             success: true,

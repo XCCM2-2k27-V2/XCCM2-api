@@ -66,18 +66,24 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 
 /**
+ * Nom de projet : lettres de toutes les langues, chiffres, espaces et ponctuation
+ * courante, y compris typographique (’ « » – …) que les claviers et le copier-coller insèrent.
+ */
+const projectNameSchema = z
+    .string()
+    .trim()
+    .min(3, "Le nom du projet doit contenir au moins 3 caractères")
+    .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
+    .regex(
+        /^[\p{L}\p{M}\p{N}\s.\-_()!?:;,'"/&#@[\]+°’‘“”«»–—…]+$/u,
+        "Le nom du projet contient un caractère non autorisé (évitez par exemple % * < > { } | \\ et les émojis)"
+    );
+
+/**
  * Schéma de validation pour la création d'un projet
  */
 export const createProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        ),
+    pr_name: projectNameSchema,
     overwrite: z.boolean().optional(),
 });
 
@@ -85,16 +91,7 @@ export const createProjectSchema = z.object({
  * Schéma de validation pour la modification d'un projet
  */
 export const updateProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        )
-        .optional(),
+    pr_name: projectNameSchema.optional(),
 
     description: z.string().trim().optional(),
     category: z.string().trim().optional(),
@@ -467,7 +464,9 @@ export const createClassroomSchema = z.object({
 export const updateClassroomSchema = z.object({
     name: z.string().min(3).max(100).trim().optional(),
     description: z.string().max(500).trim().optional(),
-}).refine(data => data.name !== undefined || data.description !== undefined, {
+    /** Seuil de réussite de la classe en % (null = revenir au défaut de 50 %). */
+    pass_threshold: z.number().int("Le seuil doit être un nombre entier").min(1, "Le seuil doit être d'au moins 1 %").max(100, "Le seuil ne peut pas dépasser 100 %").nullable().optional(),
+}).refine(data => data.name !== undefined || data.description !== undefined || data.pass_threshold !== undefined, {
     message: "Au moins un champ doit être fourni pour la modification",
 });
 
@@ -475,12 +474,21 @@ export const enrollClassroomSchema = z.object({
     join_code: z.string().trim().min(3, "Le code est trop court").max(12, "Le code est trop long"),
 });
 
+/**
+ * Réglages d'un exercice : barème (points) et seuil de réussite propre (%), les autres clés
+ * (isBlocking, maxAttempts…) restant libres.
+ */
+export const exerciseSettingsSchema = z.object({
+    points: z.number().positive("Le barème doit être positif").max(1000, "Le barème ne peut pas dépasser 1000 points").optional(),
+    passThreshold: z.number().int("Le seuil doit être un nombre entier").min(1, "Le seuil doit être d'au moins 1 %").max(100, "Le seuil ne peut pas dépasser 100 %").nullable().optional(),
+}).passthrough();
+
 export const createExerciseSchema = z.object({
     type: z.enum(["QCU", "QCM", "QRO", "QROA", "CODE", "FILL_BLANKS"]),
     title: z.string().min(3).max(200).trim(),
     description: z.string().trim().optional(),
     parameters: z.any(), // Flexible depends on type
-    settings: z.any().optional(),
+    settings: exerciseSettingsSchema.optional(),
     // Target constraints
     project_id: z.string().optional(),
     part_id: z.string().optional(),

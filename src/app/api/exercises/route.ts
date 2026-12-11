@@ -1,4 +1,5 @@
 import { NextRequest } from "next/server";
+import { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { createExerciseSchema } from "@/utils/validation";
 import {
@@ -263,7 +264,7 @@ export async function POST(request: NextRequest) {
                 title: validatedData.title,
                 description: validatedData.description || null,
                 parameters: validatedData.parameters || {},
-                settings: validatedData.settings || null,
+                ...(validatedData.settings && { settings: validatedData.settings as Prisma.InputJsonObject }),
                 project_id: validatedData.project_id || null,
                 part_id: validatedData.part_id || null,
                 chapter_id: validatedData.chapter_id || null,

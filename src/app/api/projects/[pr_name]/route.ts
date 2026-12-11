@@ -295,7 +295,7 @@ export async function PATCH(
         console.log("✅ Projet modifié avec succès");
 
         // Invalider les caches
-        await cacheService.del(`projects:user:${userId}`);
+        await cacheService.invalidateProjectLists();
         if (updatedProject.is_published) {
             await cacheService.delByPattern("library:all_documents*");
         }
@@ -380,7 +380,7 @@ export async function DELETE(
         console.log("✅ Projet supprimé avec succès");
 
         // Invalider les caches
-        await cacheService.del(`projects:user:${userId}`);
+        await cacheService.invalidateProjectLists();
         if (existingProject.is_published) {
             await cacheService.delByPattern("library:all_documents*");
         }

@@ -88,6 +88,7 @@ export async function POST(request: NextRequest) {
                 await prisma.project.delete({
                     where: { pr_id: existingProject.pr_id }
                 });
+                await cacheService.invalidateProjectLists();
             } else {
                 return errorResponse(
                     "Un projet avec ce nom existe déjà",

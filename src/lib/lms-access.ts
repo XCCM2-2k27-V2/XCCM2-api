@@ -7,6 +7,10 @@
  */
 import prisma from "@/lib/prisma";
 import { generateInvitationToken } from "@/utils/invitation-helpers";
+import { cacheService } from "@/services/cache-service";
+
+/** Clé du cache de la liste des projets d'un utilisateur (voir GET /api/projects). */
+const projectListCacheKey = (userId: string) => `projects:user:${userId}`;
 
 export type LmsProjectRole = "OWNER" | "EDITOR" | "COMMENTATOR" | "VIEWER";
 export type LmsAccess = "editor" | "commentator" | "viewer";
@@ -51,7 +55,9 @@ export async function findOrCreateLmsUser(input: {
 export async function ensureOwnedProject(projectName: string, ownerId: string) {
     const existing = await prisma.project.findFirst({ where: { pr_name: projectName, owner_id: ownerId } });
     if (existing) return existing;
-    return prisma.project.create({ data: { pr_name: projectName, owner_id: ownerId } });
+    const created = await prisma.project.create({ data: { pr_name: projectName, owner_id: ownerId } });
+    await cacheService.del(projectListCacheKey(ownerId));
+    return created;
 }
 
 /**
@@ -88,5 +94,7 @@ export async function grantProjectAccess(
             },
         });
     }
+    // Le projet doit apparaître tout de suite dans la liste de l'utilisateur
+    await cacheService.del(projectListCacheKey(userId));
     return role;
 }

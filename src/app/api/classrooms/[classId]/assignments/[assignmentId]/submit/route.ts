@@ -94,6 +94,7 @@
  *         description: Seul le professeur peut noter
  */
 import { NextRequest } from "next/server";
+import { getAssignmentMaxPoints } from "@/lib/analytics/scoring";
 import prisma from "@/lib/prisma";
 import {
     successResponse,
@@ -183,10 +184,29 @@ export async function PATCH(
 
         if (submissionId === undefined) return errorResponse("submissionId requis");
 
+        // La copie doit appartenir à ce devoir, et ce devoir à cette classe
+        const submission = await prisma.assignmentSubmission.findUnique({
+            where: { id: submissionId },
+            select: { assignment: { select: { id: true, classroom_id: true, max_points: true } } },
+        });
+        if (!submission || submission.assignment.id !== assignmentId || submission.assignment.classroom_id !== classId) {
+            return notFoundResponse("Copie introuvable pour ce devoir");
+        }
+
+        // Note bornée au barème du devoir (20 par défaut)
+        let parsedScore: number | undefined;
+        if (score !== undefined && score !== null && score !== "") {
+            parsedScore = typeof score === "number" ? score : parseFloat(score);
+            const max = getAssignmentMaxPoints(submission.assignment.max_points);
+            if (!Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > max) {
+                return errorResponse(`La note doit être comprise entre 0 et ${max}`);
+            }
+        }
+
         const updated = await prisma.assignmentSubmission.update({
             where: { id: submissionId },
             data: {
-                score: score !== undefined ? parseFloat(score) : undefined,
+                score: parsedScore,
                 feedback: feedback?.trim() || undefined,
             },
         });

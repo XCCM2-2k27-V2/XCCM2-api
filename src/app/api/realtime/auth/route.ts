@@ -28,6 +28,8 @@
  *         description: Non authentifié
  *       500:
  *         description: Erreur génération token
+ *       503:
+ *         description: Temps réel non configuré (ABLY_API_KEY absente)
  */
 /**
  * @fileoverview Route API pour l'authentification Ably
@@ -35,7 +37,7 @@
  */
 
 import { NextRequest } from "next/server";
-import { realtimeService } from "@/services/realtime-service";
+import { isRealtimeConfigured, realtimeService } from "@/services/realtime-service";
 import {
     successResponse,
     errorResponse,
@@ -53,9 +55,8 @@ export async function POST(request: NextRequest) {
             return errorResponse("Utilisateur non authentifié", undefined, 401);
         }
 
-        if (!realtimeService.isEnabled) {
-            // Environnement sans clé Ably : le client continue sans temps réel.
-            return errorResponse("Temps réel désactivé (ABLY_API_KEY non configuré)", undefined, 503);
+        if (!isRealtimeConfigured()) {
+            return errorResponse("Temps réel non configuré sur ce serveur", undefined, 503);
         }
 
         const tokenRequest = await realtimeService.createClientToken(userId);
