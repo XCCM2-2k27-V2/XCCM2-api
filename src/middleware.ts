@@ -1,7 +1,7 @@
 /**
  * @fileoverview Middleware Next.js global
  * - Gère le CORS (preflight OPTIONS + headers)
- * - Protège les routes API avec JWT
+ * - Protège les routes API avec JWT ou clé d'intégration XCSM
  * - Laisse passer les routes publiques
  * - Injecte l'userId dans les headers (x-user-id)
  * - Applique les headers de sécurité HTTP sur toutes les réponses
@@ -137,7 +137,8 @@ function getCorsHeaders(request: NextRequest) {
 
     const headers: Record<string, string> = {
         "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, PATCH, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-User-Id, X-Requested-With, Accept",
+        "Access-Control-Allow-Headers":
+            "Content-Type, Authorization, X-User-Id, X-Requested-With, Accept, X-XCSM-Token, X-XCSM-Api-Key, X-Source-System",
     };
 
     if (isAllowedOrigin && requestOrigin) {
@@ -146,6 +147,26 @@ function getCorsHeaders(request: NextRequest) {
     }
 
     return headers;
+}
+
+/**
+ * Vérifie si la requête provient de XCSM avec une clé valide
+ */
+function isValidXcsmRequest(request: NextRequest): boolean {
+    const configuredKey = process.env["XCSM_API_KEY"];
+    if (!configuredKey) return false;
+
+    const authHeader = request.headers.get("Authorization");
+    const bearerToken = authHeader?.startsWith("Bearer ")
+        ? authHeader.slice("Bearer ".length).trim()
+        : null;
+
+    const providedKey =
+        request.headers.get("x-xcsm-token") ||
+        request.headers.get("x-xcsm-api-key") ||
+        bearerToken;
+
+    return Boolean(providedKey && providedKey === configuredKey);
 }
 
 /**
@@ -183,7 +204,6 @@ const PUBLIC_ROUTES: string[] = [
     "/api/community/feed",      // Flux communautaire
     "/api/contact",
     "/api/newsletter/subscribe",
-
 ];
 
 /**
@@ -251,9 +271,30 @@ export async function middleware(request: NextRequest) {
     }
 
     /**
-     * 5️⃣ Protection des routes API avec JWT
+     * 5️⃣ Protection des routes API (JWT ou clé XCSM)
      */
     if (pathname.startsWith("/api/")) {
+        const requestHeaders = new Headers(request.headers);
+
+        if (isValidXcsmRequest(request)) {
+            const xcsmUserId = request.headers.get("x-user-id") || "xcsm-service";
+            requestHeaders.set("x-user-id", String(xcsmUserId));
+            requestHeaders.set("x-user-role", "xcsm");
+            requestHeaders.set("x-auth-source", "xcsm");
+
+            const xcsmResponse = NextResponse.next({
+                request: { headers: requestHeaders },
+            });
+
+            Object.entries(corsHeaders).forEach(([key, value]) => {
+                xcsmResponse.headers.set(key, value);
+            });
+            applySecurityHeaders(xcsmResponse, isSwaggerPage);
+            xcsmResponse.headers.set("Cache-Control", "private, no-store");
+
+            return xcsmResponse;
+        }
+
         const authHeader = request.headers.get("Authorization");
         const token = extractTokenFromHeader(authHeader);
 
@@ -285,10 +326,8 @@ export async function middleware(request: NextRequest) {
          * 6️⃣ Ajoute l'userId dans les headers
          * Accessible dans les routes via request.headers.get('x-user-id')
          */
-        const requestHeaders = new Headers(request.headers);
-
         const userId = (payload as any).userId;
-        const userRole = (payload as any).role || 'user';
+        const userRole = (payload as any).role || "user";
 
         requestHeaders.set("x-user-id", String(userId));
         requestHeaders.set("x-user-role", String(userRole));
