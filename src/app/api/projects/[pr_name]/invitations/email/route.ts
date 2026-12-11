@@ -141,7 +141,8 @@ export async function POST(
         const invitation = await createInvitation(
             project.pr_id,
             invitingUser.user_id,
-            userId
+            userId,
+            validatedData.role
         );
 
         // Récupérer l'invitation avec les relations complètes
@@ -178,6 +179,7 @@ export async function POST(
                     invitation: {
                         id: invitationWithRelations.id,
                         guest_email: invitationWithRelations.guest.email,
+                        role: invitationWithRelations.role,
                         token: invitationWithRelations.invitation_token,
                         status: invitationWithRelations.invitation_state,
                     },
@@ -194,6 +196,7 @@ export async function POST(
                 invitation: {
                     id: invitationWithRelations.id,
                     guest_email: invitationWithRelations.guest.email,
+                    role: invitationWithRelations.role,
                     token: invitationWithRelations.invitation_token,
                     status: invitationWithRelations.invitation_state,
                 },

@@ -2,6 +2,13 @@ import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { generateToken, toPublicUser } from "@/lib/auth";
 import { successResponse, unauthorizedResponse, validationErrorResponse, serverErrorResponse } from "@/utils/api-response";
+import {
+    accessToRole,
+    embedViewForRole,
+    ensureOwnedProject,
+    findOrCreateLmsUser,
+    grantProjectAccess,
+} from "@/lib/lms-access";
 
 /**
  * POST /api/auth/external
@@ -33,7 +40,14 @@ export async function POST(req: NextRequest) {
 
         // ── 1. Validation des champs obligatoires ──────────────────────────────
         if (!api_secret || !email || !firstname || !lastname || !source) {
-            return validationErrorResponse("Champs requis manquants : api_secret, email, firstname, lastname, source");
+            return validationErrorResponse(
+                Object.fromEntries(
+                    Object.entries({ api_secret, email, firstname, lastname, source })
+                        .filter(([, value]) => !value)
+                        .map(([field]) => [field, ["Requis"]])
+                ),
+                "Champs requis manquants : api_secret, email, firstname, lastname, source"
+            );
         }
 
         // ── 2. Vérification du secret partagé ──────────────────────────────────
@@ -47,34 +61,34 @@ export async function POST(req: NextRequest) {
         }
 
         // ── 3. Trouver ou créer l'utilisateur ──────────────────────────────────
-        let user = await prisma.user.findUnique({ where: { email } });
-
-        if (!user) {
-            user = await prisma.user.create({
-                data: {
-                    email,
-                    firstname,
-                    lastname,
-                    // Pas de mot de passe : l'auth passe exclusivement par le plugin
-                    password: null,
-                    role: "user",
-                    // On stocke l'origine pour traçabilité
-                    org: source,
-                },
-            });
-        } else {
-            // Mise à jour du nom si l'annuaire LMS a changé
-            if (user.firstname !== firstname || user.lastname !== lastname) {
-                user = await prisma.user.update({
-                    where: { user_id: user.user_id },
-                    data: { firstname, lastname },
-                });
-            }
-        }
+        const user = await findOrCreateLmsUser({ email, firstname, lastname, source });
 
         // ── 4. Génération du JWT XCCM2 ─────────────────────────────────────────
         const publicUser = toPublicUser(user);
         const token = await generateToken(publicUser);
+
+        // ── 5. (Module 9) Accès au projet de l'activité ────────────────────────
+        // project = { name, owner_email, access: "editor" | "commentator" | "viewer" }
+        // - l'utilisateur dont l'email = owner_email est propriétaire (projet créé si besoin) ;
+        // - les autres reçoivent une invitation acceptée avec le rôle demandé.
+        const projectRequest = body.project as
+            | { name?: string; owner_email?: string; access?: string }
+            | undefined;
+        if (projectRequest?.name) {
+            const projectName = String(projectRequest.name).trim();
+            const ownerEmail = String(projectRequest.owner_email || email).trim().toLowerCase();
+            const owner = ownerEmail === String(email).trim().toLowerCase()
+                ? user
+                : await findOrCreateLmsUser({ email: ownerEmail, source });
+            const project = await ensureOwnedProject(projectName, owner.user_id);
+            const role = await grantProjectAccess(project, user.user_id, accessToRole(projectRequest.access));
+
+            return successResponse("Authentification réussie", {
+                token,
+                user: publicUser,
+                project: { name: project.pr_name, role, view: embedViewForRole(role) },
+            });
+        }
 
         return successResponse("Authentification réussie", { token, user: publicUser });
     } catch (err: any) {

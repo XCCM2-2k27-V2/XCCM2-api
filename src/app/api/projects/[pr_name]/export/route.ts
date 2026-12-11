@@ -23,7 +23,7 @@
  *         required: false
  *         schema:
  *           type: string
- *           enum: [pdf, docx]
+ *           enum: [pdf, docx, imscc]
  *           default: pdf
  *         description: Format du document à exporter
  *     responses:
@@ -69,6 +69,7 @@ import prisma from "@/lib/prisma";
 import fs from "fs";
 import path from "path";
 import { getProjectForExport, generateDocument } from "@/lib/document-service";
+import { generateImscc } from "@/lib/imscc-generator";
 import { errorResponse, notFoundResponse } from "@/utils/api-response";
 import type { DocumentFormat } from "@/types/document.types";
 
@@ -95,12 +96,13 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         // Récupère le format depuis les query params (défaut: pdf)
         const { searchParams } = new URL(request.url);
-        const format = (searchParams.get("format") || "pdf") as DocumentFormat;
+        const requestedFormat = searchParams.get("format") || "pdf";
 
         // Validation du format
-        if (!["pdf", "docx"].includes(format)) {
-            return errorResponse("Format invalide. Utilisez 'pdf' ou 'docx'", undefined, 400);
+        if (!["pdf", "docx", "imscc"].includes(requestedFormat)) {
+            return errorResponse("Format invalide. Utilisez 'pdf', 'docx' ou 'imscc'", undefined, 400);
         }
+        const format = requestedFormat as DocumentFormat;
 
         // Vérifie que le projet existe et appartient à l'utilisateur ou qu'il y est invité
         const project = await prisma.project.findFirst({
@@ -122,6 +124,20 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         if (!project) {
             return notFoundResponse("Projet non trouvé");
+        }
+
+        // Module 9 : paquet IMS Common Cartridge pour les LMS (Moodle, Canvas…)
+        if (requestedFormat === "imscc") {
+            const imscc = await generateImscc(project.pr_id);
+            if (!imscc) return notFoundResponse("Impossible de récupérer les données du projet");
+            return new NextResponse(new Uint8Array(imscc.buffer), {
+                headers: {
+                    "Content-Type": "application/vnd.ims.imsccv1p1",
+                    "Content-Disposition": `attachment; filename="${imscc.fileName}"`,
+                    "Content-Length": imscc.buffer.length.toString(),
+                    "Cache-Control": "no-cache",
+                },
+            });
         }
 
         // Récupère la structure complète du projet

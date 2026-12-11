@@ -118,6 +118,9 @@ model Project {
   // Versioning
   revisions         ProjectRevision[]
   granule_revisions GranuleRevision[]
+  // Module 8 : politique de conservation des versions (null = valeurs par défaut)
+  max_revisions           Int? // nombre maximal de versions conservées (défaut 10)
+  revision_retention_days Int? // durée de conservation en jours (null = illimitée)
 
   project_likes ProjectLike[]
 
@@ -132,6 +135,13 @@ model Project {
 model Comment {
   comment_id String   @id @default(auto()) @map("_id") @db.ObjectId
   content    String
+  status     CommentStatus @default(OPEN)
+  granule_type String?
+  granule_id   String?
+  anchor_text  String?
+  anchor_start Int?
+  anchor_end   Int?
+  mentions     String[] @default([])
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
@@ -141,7 +151,21 @@ model Comment {
   pr_id   String  @db.ObjectId
   project Project @relation(fields: [pr_id], references: [pr_id], onDelete: Cascade)
 
+  parent_comment_id String?  @db.ObjectId
+  parent            Comment? @relation("CommentReplies", fields: [parent_comment_id], references: [comment_id], onDelete: NoAction, onUpdate: NoAction)
+  replies           Comment[] @relation("CommentReplies")
+
+  @@index([pr_id, created_at])
+  @@index([pr_id, status, created_at])
+  @@index([pr_id, granule_type, granule_id])
+  @@index([parent_comment_id])
+
   @@map("comments")
+}
+
+enum CommentStatus {
+  OPEN
+  RESOLVED
 }
 
 model Document {
@@ -279,6 +303,7 @@ enum InvitationState {
 
 enum InvitationRole {
   EDITOR
+  COMMENTATOR
   VIEWER
 }
 
@@ -720,4 +745,24 @@ model LearningActivity {
   @@index([student_id, classroom_id, started_at]) // fiche étudiant
   @@index([notion_id]) // notions les plus lues
   @@map("learning_activities")
+}
+
+// ═══════ MODULE 9 : LTI 1.3 ═══════
+// Associe une activité LTI d'une plateforme (Moodle, Canvas…) à un projet XCCM2.
+// Le premier enseignant qui lance l'activité devient propriétaire du projet.
+model LtiResourceLink {
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  platform_iss     String
+  deployment_id    String?
+  context_id       String?
+  context_title    String?
+  resource_link_id String
+  title            String?
+  project_id       String   @db.ObjectId
+  owner_id         String   @db.ObjectId
+  created_at       DateTime @default(now())
+
+  @@unique([platform_iss, resource_link_id])
+  @@index([project_id])
+  @@map("lti_resource_links")
 }

@@ -155,7 +155,8 @@ const PUBLIC_ROUTES: string[] = [
     // Auth routes (excluding /api/auth/me which requires protection)
     "/api/auth/login",
     "/api/auth/register",
-    "/api/auth/external",          // Plugin Moodle / LMS (auth via PLUGIN_API_SECRET)
+    "/api/auth/external",          // Plugin Moodle / LMS (auth via PLUGIN_API_SECRET) + /projects
+    "/api/lti/",                   // Module 9 : LTI 1.3 (login OIDC, launch signé, JWKS)
     "/api/auth/oauth",             // Covers all oauth sub-routes
     "/api/auth/callback",          // Covers all callback sub-routes
     "/api/auth/signin",            // NextAuth sign in routes (Google, Microsoft, etc.)

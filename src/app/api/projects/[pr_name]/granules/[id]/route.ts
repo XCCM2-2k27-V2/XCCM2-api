@@ -91,7 +91,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                 pr_name,
                 OR: [
                     { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } }
                 ]
             },
         });
@@ -309,7 +309,7 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
                 pr_name,
                 OR: [
                     { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } }
                 ]
             },
         });

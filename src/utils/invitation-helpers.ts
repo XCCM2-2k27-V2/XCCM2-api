@@ -26,7 +26,8 @@ export function generateInvitationToken(): string {
 export async function createInvitation(
     projectId: string,
     guestId: string,
-    hostId: string
+    hostId: string,
+    role: "EDITOR" | "COMMENTATOR" | "VIEWER" = "EDITOR"
 ) {
     const token = generateInvitationToken();
 
@@ -40,19 +41,33 @@ export async function createInvitation(
         },
     });
 
-    if (existingInvitation) {
+    // Une invitation refusée peut être relancée ; en attente ou acceptée, elle bloque.
+    if (existingInvitation && existingInvitation.invitation_state !== "Rejected") {
         throw new Error("Une invitation existe déjà pour cet utilisateur sur ce projet");
     }
 
-    const invitation = await prisma.invitation.create({
-        data: {
-            pr_id: projectId,
-            guest_id: guestId,
-            host_id: hostId,
-            invitation_token: token,
-            invitation_state: "Pending",
-        },
-    });
+    const invitation = existingInvitation
+        ? await prisma.invitation.update({
+              where: { id: existingInvitation.id },
+              data: {
+                  host_id: hostId,
+                  role,
+                  invitation_token: token,
+                  invitation_state: "Pending",
+                  invited_at: new Date(),
+                  response_at: null,
+              },
+          })
+        : await prisma.invitation.create({
+              data: {
+                  pr_id: projectId,
+                  guest_id: guestId,
+                  host_id: hostId,
+                  role,
+                  invitation_token: token,
+                  invitation_state: "Pending",
+              },
+          });
 
     // Notification in-app → cloche, clic vers la page d'acceptation
     try {

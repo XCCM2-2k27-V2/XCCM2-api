@@ -24,6 +24,131 @@ import {
  * et le rechargement après déconnexion restent cohérents.
  */
 const PORT = process.env.PORT || process.env.SYNAPSE_PORT || 1234;
+type CollaborationRole = 'OWNER' | 'EDITOR' | 'COMMENTATOR' | 'VIEWER';
+
+async function getCollaborationRoleForDocument(documentName: string, userId: string): Promise<CollaborationRole | null> {
+    const resolveRole = (ownerId: string, invitationRole?: string): CollaborationRole | null => {
+        if (ownerId === userId) return 'OWNER';
+        if (!invitationRole) return null;
+        if (invitationRole === 'EDITOR' || invitationRole === 'COMMENTATOR' || invitationRole === 'VIEWER') {
+            return invitationRole;
+        }
+        return null;
+    };
+
+    if (documentName.startsWith('part-')) {
+        const partId = documentName.replace('part-', '');
+        const part = await prisma.part.findUnique({
+            where: { part_id: partId },
+            select: {
+                project: {
+                    select: {
+                        owner_id: true,
+                        invitations: {
+                            where: { guest_id: userId, invitation_state: 'Accepted' },
+                            select: { role: true },
+                            take: 1,
+                        },
+                    },
+                },
+            },
+        });
+        if (!part?.project) return null;
+        return resolveRole(part.project.owner_id, part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('chapter-')) {
+        const chapterId = documentName.replace('chapter-', '');
+        const chapter = await prisma.chapter.findUnique({
+            where: { chapter_id: chapterId },
+            select: {
+                part: {
+                    select: {
+                        project: {
+                            select: {
+                                owner_id: true,
+                                invitations: {
+                                    where: { guest_id: userId, invitation_state: 'Accepted' },
+                                    select: { role: true },
+                                    take: 1,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!chapter?.part?.project) return null;
+        return resolveRole(chapter.part.project.owner_id, chapter.part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('paragraph-')) {
+        const paragraphId = documentName.replace('paragraph-', '');
+        const paragraph = await prisma.paragraph.findUnique({
+            where: { para_id: paragraphId },
+            select: {
+                chapter: {
+                    select: {
+                        part: {
+                            select: {
+                                project: {
+                                    select: {
+                                        owner_id: true,
+                                        invitations: {
+                                            where: { guest_id: userId, invitation_state: 'Accepted' },
+                                            select: { role: true },
+                                            take: 1,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!paragraph?.chapter?.part?.project) return null;
+        return resolveRole(paragraph.chapter.part.project.owner_id, paragraph.chapter.part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('notion-')) {
+        const notionId = documentName.replace('notion-', '');
+        const notion = await prisma.notion.findUnique({
+            where: { notion_id: notionId },
+            select: {
+                paragraph: {
+                    select: {
+                        chapter: {
+                            select: {
+                                part: {
+                                    select: {
+                                        project: {
+                                            select: {
+                                                owner_id: true,
+                                                invitations: {
+                                                    where: { guest_id: userId, invitation_state: 'Accepted' },
+                                                    select: { role: true },
+                                                    take: 1,
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!notion?.paragraph?.chapter?.part?.project) return null;
+        return resolveRole(
+            notion.paragraph.chapter.part.project.owner_id,
+            notion.paragraph.chapter.part.project.invitations[0]?.role
+        );
+    }
+
+    return null;
+}
 
 // Startup env check
 console.log('[Synapse] ENV check:', {
@@ -64,6 +189,15 @@ const server = new Server({
             if (!userId) {
                 throw new Error('Token invalide: userId manquant');
             }
+            const role = await getCollaborationRoleForDocument(data.documentName, userId);
+            if (!role) {
+                throw new Error('Aucun accès à ce document');
+            }
+            // Module 8 : lecteurs et commentateurs reçoivent les mises à jour
+            // mais Hocuspocus rejette toute modification venant de leur connexion.
+            if (role === 'VIEWER' || role === 'COMMENTATOR') {
+                data.connectionConfig.readOnly = true;
+            }
 
             const user = await prisma.user.findUnique({
                 where: { user_id: userId },
@@ -87,6 +221,7 @@ const server = new Server({
                     id: user.user_id,
                     name: `${user.firstname} ${user.lastname}`,
                     email: user.email,
+                    collaborationRole: role,
                 },
             };
         } catch (error) {

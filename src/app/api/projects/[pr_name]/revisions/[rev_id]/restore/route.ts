@@ -11,6 +11,7 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { cacheService } from "@/services/cache-service";
+import { createProjectRevision } from "@/lib/project-snapshot";
 import {
     successResponse,
     errorResponse,
@@ -122,6 +123,15 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         const snapshot = revision.snapshot as unknown as Snapshot;
 
+        // ── Étape 0 (module 8) : sauvegarde de sécurité de l'état actuel ──
+        // Permet d'annuler une restauration faite par erreur.
+        const dateLabel = new Date().toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+        const backup = await createProjectRevision(
+            project,
+            userId,
+            `Sauvegarde auto avant restauration (${dateLabel})`.slice(0, 100)
+        );
+
         // ── Étape 1 : Supprimer l'arbre actuel (les Parts en cascade effacent tout) ──
         await prisma.part.deleteMany({ where: { parent_pr: project.pr_id } });
         console.log(`🗑️ Arbre actuel du projet ${pr_name} supprimé pour restauration`);
@@ -200,6 +210,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         return successResponse("Projet restauré avec succès depuis la révision", {
             restored_revision_id: rev_id,
+            backup_revision_id: backup.id,
             label: revision.label,
             restored_at: new Date().toISOString(),
         });

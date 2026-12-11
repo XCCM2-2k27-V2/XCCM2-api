@@ -5,7 +5,9 @@
  * Flux :
  *  1. Moodle vérifie les droits de l'étudiant
  *  2. Le plugin appelle POST /api/auth/external sur XCCM2 pour obtenir un JWT
- *  3. L'éditeur XCCM2 est intégré dans un <iframe> avec le JWT et le nom de projet
+ *     et les droits sur le projet (module 9 : éditeur, commentateur ou lecteur)
+ *  3. L'éditeur (enseignant) ou le lecteur intégré (étudiant) XCCM2 est affiché
+ *     dans un <iframe> avec le JWT et le nom de projet
  */
 
 require_once('../../config.php');
@@ -51,23 +53,32 @@ if (empty($api_secret)) {
     throw new moodle_exception('error_no_secret', 'mod_xccm');
 }
 
-// ── Résolution du nom de projet ──────────────────────────────────────────────
-// En mode individuel, {user_id} est remplacé par l'ID Moodle de l'étudiant.
+// ── Module 9 : rôle de l'utilisateur et projet à ouvrir ────────────────────
+// Enseignant (mod/xccm:edit) → éditeur ; étudiant → selon le mode de l'activité.
+$isteacher = has_capability('mod/xccm:edit', $context);
+
 $project_name = $xccm->project_name;
 if ($xccm->mode === 'individual') {
+    // Un projet par utilisateur : chacun est propriétaire de sa copie.
     $project_name = str_replace('{user_id}', $USER->id, $project_name);
+    $owner_email  = $USER->email;
+    $access       = 'editor';
+} else {
+    // Projet partagé appartenant à l'enseignant qui a créé l'activité.
+    $owner_email = !empty($xccm->owner_email) ? $xccm->owner_email : $USER->email;
+    $access      = $isteacher ? 'editor' : ($xccm->student_access ?: 'viewer');
 }
 
-// ── Obtention du JWT XCCM2 via l'API externe ─────────────────────────────────
-$token = xccm_get_auth_token($base_url, $api_secret, $USER);
-if (!$token) {
+// ── Obtention du JWT XCCM2 + droits sur le projet ────────────────────────────
+$launch = xccm_launch($base_url, $api_secret, $USER, $project_name, $owner_email, $access);
+if (!$launch) {
     throw new moodle_exception('error_auth_failed', 'mod_xccm');
 }
 
-// ── URL de l'iframe ──────────────────────────────────────────────────────────
-$embed_url = rtrim($base_url, '/') . '/embed/editor'
-    . '?projectName=' . urlencode($project_name)
-    . '&token='       . urlencode($token);
+// ── URL de l'iframe : éditeur ou lecteur intégré ─────────────────────────────
+$embed_url = rtrim($base_url, '/') . '/embed/' . $launch['view']
+    . '?projectName=' . urlencode($launch['project_name'])
+    . '&token='       . urlencode($launch['token']);
 
 // ── Rendu Moodle ─────────────────────────────────────────────────────────────
 $PAGE->set_url('/mod/xccm/view.php', ['id' => $cm->id]);
@@ -121,6 +132,7 @@ echo html_writer::tag('div',
         'allowfullscreen' => 'true',
         'title'           => s($xccm->name),
         'id'              => 'xccm-editor-iframe',
+        'data-view'       => $launch['view'],
     ]),
     ['class' => 'xccm-editor-wrapper']
 );

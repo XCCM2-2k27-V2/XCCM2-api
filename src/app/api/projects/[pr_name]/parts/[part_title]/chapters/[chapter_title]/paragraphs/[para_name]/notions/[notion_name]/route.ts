@@ -365,7 +365,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                         invitations: {
                             some: {
                                 guest_id: userId,
-                                invitation_state: "Accepted"
+                                invitation_state: "Accepted", role: "EDITOR"
                             }
                         }
                     }
@@ -607,7 +607,7 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
                         invitations: {
                             some: {
                                 guest_id: userId,
-                                invitation_state: "Accepted"
+                                invitation_state: "Accepted", role: "EDITOR"
                             }
                         }
                     }

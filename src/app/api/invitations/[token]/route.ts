@@ -43,6 +43,7 @@ export async function GET(
                 projectName: invitation.project.pr_name,
                 projectId: invitation.pr_id,
                 status: invitation.invitation_state,
+                role: invitation.role,
                 inviterName: `${invitation.host.firstname} ${invitation.host.lastname}`.trim(),
                 inviterEmail: invitation.host.email,
                 recipientName: `${invitation.guest.firstname} ${invitation.guest.lastname}`.trim(),

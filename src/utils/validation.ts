@@ -116,7 +116,57 @@ export const updateProjectSchema = z.object({
  */
 export const createCommentSchema = z.object({
     content: z.string().min(1, "Le commentaire ne peut pas être vide").trim(),
-});
+    parent_comment_id: z.string().trim().optional(),
+    granule_type: z.enum(["part", "chapter", "paragraph", "notion"]).optional(),
+    granule_id: z.string().trim().optional(),
+    anchor_text: z.string().trim().optional(),
+    anchor_start: z.number().int().min(0).optional(),
+    anchor_end: z.number().int().min(0).optional(),
+    mentions: z.array(z.string().trim().email("Mention email invalide")).max(20).optional(),
+}).refine(
+    (data) => {
+        if ((data.granule_type && !data.granule_id) || (!data.granule_type && data.granule_id)) {
+            return false;
+        }
+        if ((data.anchor_start !== undefined || data.anchor_end !== undefined) && !data.granule_id) {
+            return false;
+        }
+        if (data.anchor_start !== undefined && data.anchor_end !== undefined && data.anchor_end < data.anchor_start) {
+            return false;
+        }
+        return true;
+    },
+    {
+        message: "Ancrage invalide : fournissez granule_type + granule_id et une plage cohérente",
+    }
+);
+
+export const updateCommentSchema = z.object({
+    content: z.string().min(1, "Le commentaire ne peut pas être vide").trim().optional(),
+    status: z.enum(["OPEN", "RESOLVED"]).optional(),
+    mentions: z.array(z.string().trim().email("Mention email invalide")).max(20).optional(),
+}).refine(
+    (data) => data.content !== undefined || data.status !== undefined || data.mentions !== undefined,
+    {
+        message: "Aucun champ à mettre à jour",
+    }
+);
+
+export const commentFiltersSchema = z.object({
+    status: z.enum(["all", "open", "resolved"]).default("all"),
+    granule_type: z.enum(["part", "chapter", "paragraph", "notion"]).optional(),
+    granule_id: z.string().trim().optional(),
+}).refine(
+    (data) => {
+        if ((data.granule_type && !data.granule_id) || (!data.granule_type && data.granule_id)) {
+            return false;
+        }
+        return true;
+    },
+    {
+        message: "granule_type et granule_id doivent être fournis ensemble",
+    }
+);
 
 /**
  * Type inféré du schéma de création de projet
@@ -400,6 +450,7 @@ export const sendInvitationSchema = z.object({
         .email("Format d'email invalide")
         .toLowerCase()
         .trim(),
+    role: z.enum(["EDITOR", "COMMENTATOR", "VIEWER"]).default("EDITOR"),
 });
 
 export type SendInvitationInput = z.infer<typeof sendInvitationSchema>;

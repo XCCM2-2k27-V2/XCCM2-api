@@ -53,6 +53,11 @@ export async function POST(request: NextRequest) {
             return errorResponse("Utilisateur non authentifié", undefined, 401);
         }
 
+        if (!realtimeService.isEnabled) {
+            // Environnement sans clé Ably : le client continue sans temps réel.
+            return errorResponse("Temps réel désactivé (ABLY_API_KEY non configuré)", undefined, 503);
+        }
+
         const tokenRequest = await realtimeService.createClientToken(userId);
 
         return successResponse("Token Ably généré avec succès", {

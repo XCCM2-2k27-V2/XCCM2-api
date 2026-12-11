@@ -34,3 +34,14 @@ $string['exports_empty']   = 'Aucune copie enregistrée pour le moment.';
 $string['save_to_moodle']  = 'Enregistrer une copie dans Moodle (PDF)';
 $string['export_saving']   = 'Génération et enregistrement en cours…';
 $string['export_saved']    = 'Copie enregistrée dans Moodle. Vous pouvez la télécharger ci-dessous.';
+
+// ── Module 9 ──
+$string['xccm:edit']                    = 'Ouvrir l\'éditeur XCCM2 (enseignant)';
+$string['project_choice']               = 'Projet XCCM2';
+$string['project_choice_help']          = 'Choisissez un de vos projets XCCM2 existants, ou « Nouveau projet » pour saisir un nom (le projet sera créé à la première ouverture).';
+$string['project_new']                  = '— Nouveau projet —';
+$string['student_access']               = 'Accès des étudiants (mode collaboratif)';
+$string['student_access_help']          = 'Lecteur : les étudiants lisent le cours et font les exercices. Commentateur : ils peuvent en plus commenter. Éditeur : ils modifient le cours avec l\'enseignant.';
+$string['student_access_viewer']        = 'Lecteur (lecture et exercices)';
+$string['student_access_commentator']   = 'Commentateur (lecture et commentaires)';
+$string['student_access_editor']        = 'Éditeur (modification du cours)';

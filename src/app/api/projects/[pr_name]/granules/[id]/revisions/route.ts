@@ -98,7 +98,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 pr_name,
                 OR: [
                     { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } },
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } },
                 ],
             },
         });
