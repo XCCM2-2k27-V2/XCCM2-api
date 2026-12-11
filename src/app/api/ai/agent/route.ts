@@ -3,6 +3,7 @@
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
+import prisma from '@/lib/prisma';
 import {
   AGENT_PERFORMANCE_SUFFIX,
   AGENT_SYSTEM_PROMPT,
@@ -11,6 +12,7 @@ import {
   extractActionsFromResult,
   getEditorTools,
   hasExerciseActions,
+  hasValidExerciseActions,
   hasRichStructureContent,
   hasValidStructureActions,
   listNotionsFromStructureActions,
@@ -82,17 +84,94 @@ function buildExercisePassPrompt(
   );
 }
 
+export async function GET(req: Request) {
+  const executionId = new URL(req.url).searchParams.get('executionId');
+  if (!executionId) {
+    return Response.json({ error: 'executionId requis' }, { status: 400 });
+  }
+
+  const execution = await prisma.agentExecution.findUnique({ where: { id: executionId } });
+  if (!execution) {
+    return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
+  }
+  return Response.json({ execution });
+}
+
 export async function POST(req: Request) {
   const startedAt = Date.now();
 
   try {
-    const { messages, context } = await req.json();
+    const body = await req.json();
+    const { messages, context } = body;
+
+    if (body.operation === 'createExecution' || body.operation === 'checkpoint') {
+      const { extractTokenFromHeader, verifyToken } = await import('@/lib/auth');
+      const token = extractTokenFromHeader(req.headers.get('Authorization'));
+      const payload = token ? await verifyToken(token) : null;
+      const ownerId = payload?.userId ? String(payload.userId) : undefined;
+
+      if (body.operation === 'createExecution') {
+        const execution = await prisma.agentExecution.create({
+          data: {
+            projectName: String(body.projectName || context?.projectName || ''),
+            ownerId,
+            prompt: String(body.prompt || ''),
+            status: 'planning',
+            currentStep: 0,
+            steps: body.steps || [],
+          },
+        });
+        return Response.json({ execution });
+      }
+
+      if (!body.executionId) {
+        return Response.json({ error: 'executionId requis' }, { status: 400 });
+      }
+
+      const execution = await prisma.agentExecution.findUnique({
+        where: { id: body.executionId },
+      });
+      if (!execution) {
+        return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
+      }
+      if (ownerId && execution.ownerId && execution.ownerId !== ownerId) {
+        return Response.json({ error: 'Accès refusé' }, { status: 403 });
+      }
+
+      const updated = await prisma.agentExecution.update({
+        where: { id: body.executionId },
+        data: {
+          status: String(body.status || 'running'),
+          currentStep: Number.isFinite(body.currentStep) ? body.currentStep : execution.currentStep,
+          steps: body.steps || execution.steps,
+          result: body.result ?? execution.result,
+          error: body.error ?? null,
+          completedAt: body.status === 'done' || body.status === 'error'
+            ? new Date()
+            : null,
+        },
+      });
+      return Response.json({ execution: updated });
+    }
+
+    if (body.operation === 'resume') {
+      if (!body.executionId) {
+        return Response.json({ error: 'executionId requis' }, { status: 400 });
+      }
+      const execution = await prisma.agentExecution.findUnique({
+        where: { id: body.executionId },
+      });
+      if (!execution) {
+        return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
+      }
+      return Response.json({ execution });
+    }
 
     if (!process.env.MISTRAL_API_KEY) {
       return Response.json({ error: 'MISTRAL_API_KEY manquante' }, { status: 400 });
     }
 
-    const coreMessages = (messages || []).map((msg: { role: string; content: string }) => ({
+    const coreMessages = ((messages || []) as Array<{ role: string; content: string }>).map((msg) => ({
       role: msg.role as 'user' | 'assistant',
       content: msg.content || '',
     }));
@@ -183,7 +262,7 @@ export async function POST(req: Request) {
           ];
 
       try {
-        const exerciseResult = await runAgentGeneration(
+        let exerciseResult = await runAgentGeneration(
           exerciseMessages,
           context || {},
           {
@@ -192,7 +271,27 @@ export async function POST(req: Request) {
             timeoutMs: remainingBudgetMs(startedAt),
           }
         );
-        const exerciseActions = extractActionsFromResult(exerciseResult);
+        let exerciseActions = extractActionsFromResult(exerciseResult);
+        if (!hasValidExerciseActions(exerciseActions)
+          && remainingBudgetMs(startedAt) >= RETRY_MIN_REMAINING_MS) {
+          exerciseResult = await runAgentGeneration(
+            [
+              ...exerciseMessages,
+              {
+                role: 'user',
+                content: 'Corrige tous les exercices : titre, type, notionPath exact, paramètres valides '
+                  + 'et au moins une réponse correcte. N’invente aucun chemin de notion.',
+              },
+            ],
+            context || {},
+            {
+              toolChoice: { type: 'tool', toolName: 'create_exercise' },
+              maxSteps: 6,
+              timeoutMs: remainingBudgetMs(startedAt),
+            }
+          );
+          exerciseActions = extractActionsFromResult(exerciseResult);
+        }
         actions = [...actions, ...exerciseActions];
         if (exerciseResult.text) {
           resultText = resultText

@@ -77,6 +77,47 @@ export function hasExerciseActions(
   return actions.some((a) => a.type === 'create_exercise');
 }
 
+export function hasValidExerciseActions(
+  actions: Array<{ type: string; data: unknown }>
+): boolean {
+  return actions
+    .filter((a) => a.type === 'create_exercise')
+    .every((a) => {
+      const data = a.data as {
+        type?: string;
+        title?: string;
+        notionPath?: Record<string, unknown>;
+        parameters?: Record<string, unknown>;
+      } | null;
+      if (!data?.type || !String(data.title || '').trim()) return false;
+      const path = data.notionPath;
+      if (!path || ['partTitle', 'chapterTitle', 'paraName', 'notionName'].some(
+        (key) => !String(path[key] || '').trim()
+      )) return false;
+
+      const parameters = data.parameters || {};
+      if (data.type === 'FILL_BLANKS') {
+        return typeof parameters.text === 'string'
+          && parameters.text.includes('___')
+          && Array.isArray(parameters.blanks)
+          && parameters.blanks.length > 0;
+      }
+      if (data.type === 'QRO') {
+        return typeof parameters.question === 'string'
+          && String(parameters.question).trim().length > 0
+          && typeof parameters.expectedAnswer === 'string';
+      }
+      if (data.type === 'QCU' || data.type === 'QCM') {
+        if (!Array.isArray(parameters.options) || parameters.options.length < 2) return false;
+        const correct = parameters.options.filter((option) => (
+          option && typeof option === 'object' && (option as { isCorrect?: boolean }).isCorrect === true
+        ));
+        return correct.length === (data.type === 'QCU' ? 1 : correct.length) && correct.length >= 1;
+      }
+      return true;
+    });
+}
+
 /** Liste les notions d'une action create_structure pour le 2e passage exercices. */
 export function listNotionsFromStructureActions(
   actions: Array<{ type: string; data: unknown }>
@@ -206,6 +247,10 @@ export function buildContextBlock(context: Record<string, unknown> | undefined):
   return `
 ### CONTEXTE ACTUEL
 Projet : ${context?.projectName || 'Non spécifié'}
+Public cible : ${context?.audience || 'Non spécifié'}
+Niveau : ${context?.level || 'Non spécifié'}
+Durée : ${context?.duration || 'Non spécifiée'}
+Objectifs pédagogiques : ${context?.objectives || 'Non spécifiés'}
 Partie : ${context?.partTitle || 'Non spécifiée'}
 Chapitre : ${context?.chapterTitle || 'Non spécifié'}
 Paragraphe : ${context?.paraName || 'Non spécifié'}
