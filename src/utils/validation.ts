@@ -453,3 +453,26 @@ export type CreateClassroomInput = z.infer<typeof createClassroomSchema>;
 export type UpdateClassroomInput = z.infer<typeof updateClassroomSchema>;
 export type EnrollClassroomInput = z.infer<typeof enrollClassroomSchema>;
 export type CreateExerciseInput = z.infer<typeof createExerciseSchema>;
+
+// ============================================================================
+// PRÉFÉRENCES DE L'UTILISATEUR (champ User.settings)
+// ============================================================================
+
+/**
+ * Langues prises en charge, identiques aux fichiers messages/*.json du front.
+ * Référence unique côté serveur : elle servira aussi pour rendre messages d'erreur,
+ * courriels et notifications dans la langue de l'utilisateur.
+ */
+export const SUPPORTED_LANGUAGES = ["fr", "en"] as const;
+export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+
+/**
+ * Préférences de l'utilisateur.
+ * Seules les clés dont la valeur doit être contrôlée sont décrites ici ;
+ * les autres (theme, notifications, onboarding_state…) restent libres (passthrough).
+ */
+export const userSettingsSchema = z.object({
+    language: z
+        .enum(SUPPORTED_LANGUAGES, "Langue non prise en charge (valeurs possibles : fr, en)")
+        .optional(),
+}).passthrough();
