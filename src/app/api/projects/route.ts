@@ -219,8 +219,36 @@ export async function GET(request: NextRequest) {
         // Fusionner les listes
         const allProjects = [...ownedProjectsWithMeta, ...invitedProjectsWithMeta];
 
+        // Collaborateurs de chaque projet (invitations acceptées) : prénom, nom et rôle seulement
+        const projectIds = allProjects.map((p: any) => p.pr_id);
+        const acceptedInvites = projectIds.length
+            ? await prisma.invitation.findMany({
+                where: { pr_id: { in: projectIds }, invitation_state: 'Accepted' },
+                select: {
+                    pr_id: true,
+                    role: true,
+                    guest: { select: { user_id: true, firstname: true, lastname: true } },
+                },
+            })
+            : [];
+        const collaboratorsByProject = new Map<string, any[]>();
+        for (const inv of acceptedInvites) {
+            const list = collaboratorsByProject.get(inv.pr_id) ?? [];
+            list.push({
+                user_id: inv.guest.user_id,
+                firstname: inv.guest.firstname,
+                lastname: inv.guest.lastname,
+                role: inv.role,
+            });
+            collaboratorsByProject.set(inv.pr_id, list);
+        }
+        const allProjectsWithCollaborators = allProjects.map((p: any) => ({
+            ...p,
+            collaborators: collaboratorsByProject.get(p.pr_id) ?? [],
+        }));
+
         const result = {
-            projects: allProjects,
+            projects: allProjectsWithCollaborators,
             count: allProjects.length,
         };
 
