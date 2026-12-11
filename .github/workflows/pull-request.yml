@@ -1,0 +1,45 @@
+# Au premier push d'une branche, ouvre sa pull request vers main.
+# Les push suivants mettent à jour la pull request déjà ouverte.
+# Réglage requis : Settings > Actions > General >
+# « Allow GitHub Actions to create and approve pull requests ».
+name: Pull request automatique
+
+on:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency: pull-request-${{ github.ref }}
+
+jobs:
+  ouvrir:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      BRANCH: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      AUTHOR: ${{ github.actor }}
+      MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - name: Ouvrir la pull request si elle n'existe pas
+        run: |
+          open=$(gh api --method GET "repos/$REPO/pulls" -f state=open -f base=main -f head="$OWNER:$BRANCH" --jq length)
+          if [ "$open" != 0 ]; then echo "Pull request déjà ouverte."; exit 0; fi
+
+          ahead=$(gh api "repos/$REPO/compare/main...$SHA" --jq .ahead_by)
+          if [ "$ahead" = 0 ]; then echo "Aucun commit à proposer par rapport à main."; exit 0; fi
+
+          title=$(printf '%s\n' "$MESSAGE" | head -n 1)
+          if ! gh api "repos/$REPO/pulls" -f base=main -f head="$BRANCH" -f title="${title:-$BRANCH}" \
+            -f body="Pull request ouverte automatiquement après un push de \`$AUTHOR\` sur \`$BRANCH\`." \
+            --jq '"Pull request ouverte : " + .html_url'; then
+            echo "::error::Création refusée. Vérifiez Settings > Actions > General > Allow GitHub Actions to create and approve pull requests (organisation puis dépôt)."
+            exit 1
+          fi
