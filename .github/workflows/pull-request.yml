@@ -37,9 +37,13 @@ jobs:
           if [ "$ahead" = 0 ]; then echo "Aucun commit à proposer par rapport à main."; exit 0; fi
 
           title=$(printf '%s\n' "$MESSAGE" | head -n 1)
-          if ! gh api "repos/$REPO/pulls" -f base=main -f head="$BRANCH" -f title="${title:-$BRANCH}" \
+          if result=$(gh api "repos/$REPO/pulls" -f base=main -f head="$BRANCH" -f title="${title:-$BRANCH}" \
             -f body="Pull request ouverte automatiquement après un push de \`$AUTHOR\` sur \`$BRANCH\`." \
-            --jq '"Pull request ouverte : " + .html_url'; then
-            echo "::error::Création refusée. Vérifiez Settings > Actions > General > Allow GitHub Actions to create and approve pull requests (organisation puis dépôt)."
+            --jq .html_url 2>&1); then
+            echo "Pull request ouverte : $result"
+          else
+            # Une seule ligne : GitHub n'affiche l'erreur que si elle commence par « ::error:: ».
+            echo "::error::$(printf '%s' "$result" | tr '\n' ' ')"
+            echo "::error::Pull request à ouvrir à la main : https://github.com/$REPO/compare/main...$BRANCH"
             exit 1
           fi
