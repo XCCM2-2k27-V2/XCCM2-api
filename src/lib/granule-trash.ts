@@ -13,8 +13,12 @@
  * - les identifiants d'un élément supprimé ne peuvent être repris que par sa propre
  *   restauration, dans son projet (personne ne peut les « réserver »).
  *
- * Cohérence : l'élément supprimé est écrit en dernier, donc une copie n'est visible
- * qu'une fois complète ; un échec efface ce qui a déjà été écrit.
+ * Cohérence :
+ * - l'élément supprimé est écrit en dernier, donc une copie n'est visible qu'une fois
+ *   complète ; un échec efface ce que cet appel a déjà écrit, et rien d'autre ;
+ * - les opérations sur un même élément passent l'une après l'autre (withGranuleLock) :
+ *   deux suppressions simultanées (double clic) mélangeraient leurs copies ;
+ * - une copie de plus de 30 jours n'est plus restaurable, même avant d'être effacée.
  */
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
@@ -23,6 +27,29 @@ import type { GranuleType } from "@/lib/notion-links";
 /** Durée pendant laquelle une suppression peut être annulée. */
 export const TRASH_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Date avant laquelle une suppression ne peut plus être annulée. */
+const expiryCutoff = (now: Date) => new Date(now.getTime() - TRASH_RETENTION_DAYS * DAY_MS);
+
+const queues = new Map<string, Promise<void>>();
+
+/**
+ * Exécute les opérations sur un même élément l'une après l'autre, dans ce processus.
+ * Suppression et restauration s'y déroulent en plusieurs écritures : deux à la fois
+ * sur le même élément mélangeraient leurs copies, et l'historique serait perdu.
+ */
+export async function withGranuleLock<T>(granuleId: string, task: () => Promise<T>): Promise<T> {
+    const key = granuleId.toLowerCase();
+    const previous = queues.get(key) ?? Promise.resolve();
+    const result = previous.then(task);
+    const done = result.then(() => undefined, () => undefined);
+    queues.set(key, done);
+    try {
+        return await result;
+    } finally {
+        if (queues.get(key) === done) queues.delete(key);
+    }
+}
 
 /** Noms des champs de chaque type de granule. */
 const SHAPE = {
@@ -86,14 +113,16 @@ async function removeGroups(rootIds: string[]): Promise<void> {
 
 /**
  * Des éléments qui existent n'ont rien à faire dans la corbeille : une copie qui les
- * contient encore date d'une suppression déjà annulée (retrait de la copie échoué).
+ * contient encore date d'une suppression déjà annulée (retrait de la copie échoué), ou
+ * d'une copie interrompue dont les révisions n'ont pas pu être effacées. Sans ce
+ * ménage, leurs identifiants, uniques dans la corbeille, bloqueraient la suppression.
  */
-async function discardStaleCopies(granuleIds: string[]): Promise<void> {
-    const stale = await prisma.deletedGranule.findMany({
-        where: { granule_id: { in: granuleIds } },
-        select: { root_id: true },
-    });
-    await removeGroups([...new Set(stale.map((copy) => copy.root_id))]);
+async function discardStaleCopies(granuleIds: string[], notionIds: string[]): Promise<void> {
+    const [granules, revisions] = await Promise.all([
+        prisma.deletedGranule.findMany({ where: { granule_id: { in: granuleIds } }, select: { root_id: true } }),
+        prisma.deletedRevision.findMany({ where: { notion_id: { in: notionIds } }, select: { root_id: true } }),
+    ]);
+    await removeGroups([...new Set([...granules, ...revisions].map((copy) => copy.root_id))]);
 }
 
 /**
@@ -111,12 +140,14 @@ export async function moveToTrash({ type, id, projectId, userId }: {
 
     const [root, ...descendants] = flatten(type, subtree);
     const notionIds = [root, ...descendants].filter((item) => item.granule_type === "notion").map((item) => item.granule_id);
-    await discardStaleCopies([root, ...descendants].map((item) => item.granule_id));
+    await discardStaleCopies([root, ...descendants].map((item) => item.granule_id), notionIds);
 
     const common = { root_id: id, project_id: projectId, deleted_by: userId, deleted_at: new Date() };
+    // Documents écrits par cet appel : les seuls à effacer en cas d'échec
+    const written = { granules: [] as string[], revisions: [] as string[] };
     try {
         for (const item of descendants) {
-            await prisma.deletedGranule.create({ data: { ...common, ...item } });
+            written.granules.push((await prisma.deletedGranule.create({ data: { ...common, ...item } })).id);
         }
 
         // Révisions une à une : ensemble, elles pèsent souvent plus que la limite de MongoDB
@@ -127,7 +158,7 @@ export async function moveToTrash({ type, id, projectId, userId }: {
         for (const { id: revisionId } of revisionIds) {
             const revision = await prisma.granuleRevision.findUnique({ where: { id: revisionId } });
             if (!revision) continue; // élaguée entre-temps (30 révisions au plus par notion)
-            await prisma.deletedRevision.create({
+            const copy = await prisma.deletedRevision.create({
                 data: {
                     root_id: id,
                     revision_id: revision.id,
@@ -140,12 +171,16 @@ export async function moveToTrash({ type, id, projectId, userId }: {
                     deleted_at: common.deleted_at,
                 },
             });
+            written.revisions.push(copy.id);
         }
 
         // En dernier : la copie n'est trouvée par la restauration qu'une fois complète
         await prisma.deletedGranule.create({ data: { ...common, ...root } });
     } catch (error) {
-        await removeGroups([id]).catch((err) => console.error("[corbeille] Copie partielle non effacée :", err));
+        await Promise.all([
+            prisma.deletedGranule.deleteMany({ where: { id: { in: written.granules } } }),
+            prisma.deletedRevision.deleteMany({ where: { id: { in: written.revisions } } }),
+        ]).catch((err) => console.error("[corbeille] Copie partielle non effacée :", err));
         throw error;
     }
 }
@@ -157,9 +192,14 @@ export interface TrashedGranule {
     granule: Row;
 }
 
-/** Copie du granule supprimé `rootId`, reconstruite avec sa descendance, ou null. */
-export async function findInTrash(rootId: string): Promise<TrashedGranule | null> {
-    const items = await prisma.deletedGranule.findMany({ where: { root_id: rootId } });
+/**
+ * Copie du granule supprimé `rootId`, reconstruite avec sa descendance, ou null s'il n'y
+ * en a pas ou si elle a expiré (elle n'est effacée qu'au prochain passage de la purge).
+ */
+export async function findInTrash(rootId: string, now: Date = new Date()): Promise<TrashedGranule | null> {
+    const items = await prisma.deletedGranule.findMany({
+        where: { root_id: rootId, deleted_at: { gte: expiryCutoff(now) } },
+    });
     const root = items.find((item) => item.granule_id === rootId);
     if (!root) return null;
 
@@ -205,7 +245,7 @@ export async function removeFromTrash(rootId: string): Promise<void> {
  * un instant.
  */
 export async function purgeExpiredTrash(now: Date = new Date()): Promise<void> {
-    const where = { deleted_at: { lt: new Date(now.getTime() - TRASH_RETENTION_DAYS * DAY_MS) } };
+    const where = { deleted_at: { lt: expiryCutoff(now) } };
     await prisma.deletedGranule.deleteMany({ where });
     await prisma.deletedRevision.deleteMany({ where });
 }

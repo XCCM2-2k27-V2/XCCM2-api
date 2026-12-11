@@ -52,6 +52,7 @@ import {
     restoreRevisionsFromTrash,
     removeFromTrash,
     purgeExpiredTrash,
+    withGranuleLock,
 } from "@/lib/granule-trash";
 
 type RouteParams = {
@@ -431,70 +432,76 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
         const { pr_name: encodedPrName, id } = await context.params;
         const pr_name = decodeURIComponent(encodedPrName).trim();
 
-        // Accès : le granule doit appartenir à un projet accessible de ce nom
-        const access = await resolveGranuleAccess(pr_name, id, userId);
-        if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
-        if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
-        const { project, granule } = access;
-
-        // Avant la suppression : notions qui mentionnent ce qui va disparaître.
-        // Simple signalement : un échec ne doit pas empêcher la suppression.
-        let brokenMentions: BrokenMentionSource[] = [];
-        try {
-            const deletedNotionIds = await notionIdsUnderGranule(granule.type, id);
-            brokenMentions = await findMentionsBrokenByDeletion(deletedNotionIds, project.pr_id);
-        } catch (err) {
-            console.error("[granules/DELETE] Mentions rompues non calculées :", err);
-        }
-
-        // Copie pour l'annulation. Sans elle, la suppression serait définitive : un
-        // échec l'empêche donc (erreur 500, rien n'est supprimé).
-        await purgeExpiredTrash().catch((err) =>
-            console.error("[granules/DELETE] Copies expirées non effacées :", err));
-        await moveToTrash({ type: granule.type, id, projectId: project.pr_id, userId });
-
-        switch (granule.type) {
-            case 'part':
-                await prisma.part.delete({ where: { part_id: id } });
-                if (granule.data.part_number !== null) {
-                    await renumberPartsAfterDelete(granule.data.parent_pr, granule.data.part_number);
-                }
-                break;
-
-            case 'chapter':
-                await prisma.chapter.delete({ where: { chapter_id: id } });
-                if (granule.data.chapter_number !== null) {
-                    await renumberChaptersAfterDelete(granule.data.parent_part, granule.data.chapter_number);
-                }
-                break;
-
-            case 'paragraph':
-                await prisma.paragraph.delete({ where: { para_id: id } });
-                if (granule.data.para_number !== null) {
-                    await renumberParagraphsAfterDelete(granule.data.parent_chapter, granule.data.para_number);
-                }
-                break;
-
-            case 'notion':
-                await prisma.notion.delete({ where: { notion_id: id } });
-                if (granule.data.notion_number !== null) {
-                    await renumberNotionsAfterDelete(granule.data.parent_para, granule.data.notion_number);
-                }
-                break;
-        }
-
-        // Broadcast & Cache
-        await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
-            type: granule.type, action: 'deleted', id
-        });
-        await cacheService.invalidateProjectStructure(pr_name);
-
-        return successResponse(`${granule.type} supprimé(e) avec succès`, { broken_mentions: brokenMentions });
-
+        // Une opération à la fois par élément : deux suppressions simultanées (double
+        // clic) mélangeraient leurs copies dans la corbeille, et l'historique serait perdu.
+        return await withGranuleLock(id, () => deleteGranule(pr_name, id, userId));
     } catch (error) {
         console.error("[granules/DELETE] Error:", error);
         return serverErrorResponse("Erreur lors de la suppression", error instanceof Error ? error.message : undefined);
     }
+}
+
+/** Suppression proprement dite, seule opération en cours sur cet élément. */
+async function deleteGranule(pr_name: string, id: string, userId: string) {
+    // Accès : le granule doit appartenir à un projet accessible de ce nom
+    const access = await resolveGranuleAccess(pr_name, id, userId);
+    if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
+    if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+    const { project, granule } = access;
+
+    // Avant la suppression : notions qui mentionnent ce qui va disparaître.
+    // Simple signalement : un échec ne doit pas empêcher la suppression.
+    let brokenMentions: BrokenMentionSource[] = [];
+    try {
+        const deletedNotionIds = await notionIdsUnderGranule(granule.type, id);
+        brokenMentions = await findMentionsBrokenByDeletion(deletedNotionIds, project.pr_id);
+    } catch (err) {
+        console.error("[granules/DELETE] Mentions rompues non calculées :", err);
+    }
+
+    // Copie pour l'annulation. Sans elle, la suppression serait définitive : un
+    // échec l'empêche donc (erreur 500, rien n'est supprimé).
+    await purgeExpiredTrash().catch((err) =>
+        console.error("[granules/DELETE] Copies expirées non effacées :", err));
+    await moveToTrash({ type: granule.type, id, projectId: project.pr_id, userId });
+
+    switch (granule.type) {
+        case 'part':
+            await prisma.part.delete({ where: { part_id: id } });
+            if (granule.data.part_number !== null) {
+                await renumberPartsAfterDelete(granule.data.parent_pr, granule.data.part_number);
+            }
+            break;
+
+        case 'chapter':
+            await prisma.chapter.delete({ where: { chapter_id: id } });
+            if (granule.data.chapter_number !== null) {
+                await renumberChaptersAfterDelete(granule.data.parent_part, granule.data.chapter_number);
+            }
+            break;
+
+        case 'paragraph':
+            await prisma.paragraph.delete({ where: { para_id: id } });
+            if (granule.data.para_number !== null) {
+                await renumberParagraphsAfterDelete(granule.data.parent_chapter, granule.data.para_number);
+            }
+            break;
+
+        case 'notion':
+            await prisma.notion.delete({ where: { notion_id: id } });
+            if (granule.data.notion_number !== null) {
+                await renumberNotionsAfterDelete(granule.data.parent_para, granule.data.notion_number);
+            }
+            break;
+    }
+
+    // Broadcast & Cache
+    await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
+        type: granule.type, action: 'deleted', id
+    });
+    await cacheService.invalidateProjectStructure(pr_name);
+
+    return successResponse(`${granule.type} supprimé(e) avec succès`, { broken_mentions: brokenMentions });
 }
 
 // ─── Restauration (annulation d'une suppression) ─────────────────────────────
@@ -753,97 +760,105 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         if (!OBJECT_ID.test(id)) return errorResponse("Identifiant invalide", undefined, 400);
 
-        const projects = await prisma.project.findMany({
-            where: {
-                pr_name,
-                OR: [
-                    { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
-                ]
-            },
-            select: {
-                pr_id: true,
-                owner_id: true,
-                invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true } },
-            },
-        });
-        if (projects.length === 0) return notFoundResponse("Projet non trouvé");
-
-        // Seule la copie gardée à la suppression fait foi (le corps de la requête est
-        // ignoré), et seulement dans son projet : les identifiants d'un élément supprimé
-        // ne peuvent être repris que par sa propre restauration.
-        const trashed = await findInTrash(id);
-        const project = projects.find((p) => p.pr_id === trashed?.project_id);
-        if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
-
-        const parsed = restoreSchema.safeParse({ type: trashed.type, granule: trashed.granule });
-        if (!parsed.success || rootIdOf(parsed.data) !== id) {
-            console.error("[granules/POST] Copie illisible :", parsed.error?.issues);
-            return serverErrorResponse("La copie de l'élément supprimé est illisible");
-        }
-        const restore = parsed.data;
-        const plan = restorePlan(restore);
-
-        const projectId = await accessibleParentProject(restore.type, plan.parentId, [project.pr_id]);
-        if (!projectId) return notFoundResponse("Élément parent non trouvé");
-
-        // Une copie lue en base n'a pas de doublon ; vérifié quand même avant d'écrire
-        const ids = idsInTree(restore);
-        if (new Set(ids).size !== ids.length) {
-            return errorResponse("Identifiant en double dans l'élément à restaurer", undefined, 409);
-        }
-
-        // Tout le contenu, pas seulement la racine : sinon un identifiant déjà pris
-        // ferait échouer la création (500) au lieu d'un refus explicite.
-        if (await anyIdInUse(ids)) return errorResponse("Cet élément existe déjà", undefined, 409);
-        if (await plan.sameName()) {
-            return errorResponse("Un élément portant ce nom existe déjà à cet endroit", undefined, 409);
-        }
-
-        // L'auteur d'origine est gardé s'il est toujours membre du projet ; sinon, qui restaure
-        const members = new Set([project.owner_id, ...project.invitations.map((i) => i.guest_id)]);
-        const ownerFor: OwnerFor = (originalOwnerId) =>
-            originalOwnerId && members.has(originalOwnerId) ? originalOwnerId : userId;
-
-        // Libérer la position d'origine, puis recréer (en cas d'échec, refermer le trou)
-        await plan.shift();
-        try {
-            await plan.create(ownerFor);
-        } catch (error) {
-            await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
-            throw error;
-        }
-        // Révisions une à une (ensemble, elles dépassent souvent la limite de MongoDB). En cas
-        // d'échec, on revient en arrière : la copie reste dans la corbeille pour réessayer.
-        try {
-            await restoreRevisionsFromTrash(id);
-        } catch (error) {
-            await plan.remove().catch((err) => console.error("[granules/POST] Élément restauré non retiré :", err));
-            await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
-            throw error;
-        }
-        await removeFromTrash(id).catch((err) =>
-            console.error("[granules/POST] Copie non retirée de la corbeille :", err));
-
-        // Les mentions vers le granule redeviennent valides d'elles-mêmes (la cible n'est
-        // pas une relation) ; celles qu'il contient sont réindexées.
-        for (const notion of notionsInTree(restore)) {
-            try {
-                await syncNotionLinks(notion.notion_id, projectId, notion.notion_content);
-            } catch (err) {
-                console.error("[granules/POST] Liens de mention non synchronisés :", err);
-            }
-        }
-
-        await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
-            type: restore.type, action: 'restored', id
-        });
-        await cacheService.invalidateProjectStructure(pr_name);
-
-        return successResponse(`${restore.type} restauré(e)`, { type: restore.type, id }, 201);
-
+        // Une opération à la fois par élément (voir DELETE)
+        return await withGranuleLock(id, () => restoreGranule(pr_name, id, userId));
     } catch (error) {
         console.error("[granules/POST] Error:", error);
         return serverErrorResponse("Erreur lors de la restauration", error instanceof Error ? error.message : undefined);
     }
+}
+
+/** Restauration proprement dite, seule opération en cours sur cet élément. */
+async function restoreGranule(pr_name: string, id: string, userId: string) {
+    await purgeExpiredTrash().catch((err) =>
+        console.error("[granules/POST] Copies expirées non effacées :", err));
+
+    const projects = await prisma.project.findMany({
+        where: {
+            pr_name,
+            OR: [
+                { owner_id: userId },
+                { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
+            ]
+        },
+        select: {
+            pr_id: true,
+            owner_id: true,
+            invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true } },
+        },
+    });
+    if (projects.length === 0) return notFoundResponse("Projet non trouvé");
+
+    // Seule la copie gardée à la suppression fait foi (le corps de la requête est
+    // ignoré), et seulement dans son projet : les identifiants d'un élément supprimé
+    // ne peuvent être repris que par sa propre restauration.
+    const trashed = await findInTrash(id);
+    const project = projects.find((p) => p.pr_id === trashed?.project_id);
+    if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
+
+    const parsed = restoreSchema.safeParse({ type: trashed.type, granule: trashed.granule });
+    if (!parsed.success || rootIdOf(parsed.data) !== id) {
+        console.error("[granules/POST] Copie illisible :", parsed.error?.issues);
+        return serverErrorResponse("La copie de l'élément supprimé est illisible");
+    }
+    const restore = parsed.data;
+    const plan = restorePlan(restore);
+
+    const projectId = await accessibleParentProject(restore.type, plan.parentId, [project.pr_id]);
+    if (!projectId) return notFoundResponse("Élément parent non trouvé");
+
+    // Une copie lue en base n'a pas de doublon ; vérifié quand même avant d'écrire
+    const ids = idsInTree(restore);
+    if (new Set(ids).size !== ids.length) {
+        return errorResponse("Identifiant en double dans l'élément à restaurer", undefined, 409);
+    }
+
+    // Tout le contenu, pas seulement la racine : sinon un identifiant déjà pris
+    // ferait échouer la création (500) au lieu d'un refus explicite.
+    if (await anyIdInUse(ids)) return errorResponse("Cet élément existe déjà", undefined, 409);
+    if (await plan.sameName()) {
+        return errorResponse("Un élément portant ce nom existe déjà à cet endroit", undefined, 409);
+    }
+
+    // L'auteur d'origine est gardé s'il est toujours membre du projet ; sinon, qui restaure
+    const members = new Set([project.owner_id, ...project.invitations.map((i) => i.guest_id)]);
+    const ownerFor: OwnerFor = (originalOwnerId) =>
+        originalOwnerId && members.has(originalOwnerId) ? originalOwnerId : userId;
+
+    // Libérer la position d'origine, puis recréer (en cas d'échec, refermer le trou)
+    await plan.shift();
+    try {
+        await plan.create(ownerFor);
+    } catch (error) {
+        await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
+        throw error;
+    }
+    // Révisions une à une (ensemble, elles dépassent souvent la limite de MongoDB). En cas
+    // d'échec, on revient en arrière : la copie reste dans la corbeille pour réessayer.
+    try {
+        await restoreRevisionsFromTrash(id);
+    } catch (error) {
+        await plan.remove().catch((err) => console.error("[granules/POST] Élément restauré non retiré :", err));
+        await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
+        throw error;
+    }
+    await removeFromTrash(id).catch((err) =>
+        console.error("[granules/POST] Copie non retirée de la corbeille :", err));
+
+    // Les mentions vers le granule redeviennent valides d'elles-mêmes (la cible n'est
+    // pas une relation) ; celles qu'il contient sont réindexées.
+    for (const notion of notionsInTree(restore)) {
+        try {
+            await syncNotionLinks(notion.notion_id, projectId, notion.notion_content);
+        } catch (err) {
+            console.error("[granules/POST] Liens de mention non synchronisés :", err);
+        }
+    }
+
+    await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
+        type: restore.type, action: 'restored', id
+    });
+    await cacheService.invalidateProjectStructure(pr_name);
+
+    return successResponse(`${restore.type} restauré(e)`, { type: restore.type, id }, 201);
 }

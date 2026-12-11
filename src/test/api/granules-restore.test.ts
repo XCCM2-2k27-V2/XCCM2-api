@@ -38,6 +38,8 @@ const { mockPrisma, helpers, links, cache, trash } = vi.hoisted(() => {
             removeFromTrash: vi.fn(),
             moveToTrash: vi.fn(),
             purgeExpiredTrash: vi.fn(),
+            // Sans concurrence ici : verrou testé dans test/lib et sur une vraie base
+            withGranuleLock: (_id: string, task: () => Promise<unknown>) => task(),
         },
     };
 });
@@ -131,6 +133,7 @@ beforeEach(() => {
     trash.findInTrash.mockResolvedValue(null);
     trash.restoreRevisionsFromTrash.mockResolvedValue(undefined);
     trash.removeFromTrash.mockResolvedValue(undefined);
+    trash.purgeExpiredTrash.mockResolvedValue(undefined);
 });
 
 describe("POST /granules/[id] — restaurer une notion supprimée", () => {
@@ -191,6 +194,13 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
     it("réussit même si l'index des mentions ne peut pas être reconstruit", async () => {
         links.syncNotionLinks.mockRejectedValueOnce(new Error("mongo"));
         expect((await post()).status).toBe(201);
+    });
+
+    it("efface d'abord les copies expirées, sans échouer si cet effacement échoue", async () => {
+        trash.purgeExpiredTrash.mockRejectedValueOnce(new Error("mongo"));
+        expect((await post()).status).toBe(201);
+        expect(trash.purgeExpiredTrash.mock.invocationCallOrder[0])
+            .toBeLessThan(trash.findInTrash.mock.invocationCallOrder[0]);
     });
 
     it("refuse (404) s'il n'y a aucune suppression à annuler pour cet identifiant", async () => {

@@ -30,7 +30,8 @@ const { mockCache } = vi.hoisted(() => ({
 }));
 vi.mock("@/services/cache-service", () => ({ cacheService: mockCache }));
 const { mockTrash } = vi.hoisted(() => ({
-    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn() },
+    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn(),
+        withGranuleLock: (_id: string, task: () => Promise<unknown>) => task() },
 }));
 vi.mock("@/lib/granule-trash", () => mockTrash);
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));

@@ -27,7 +27,8 @@ vi.mock("@/lib/notion-links", () => ({
     findMentionsBrokenByDeletion: vi.fn().mockResolvedValue([]),
 }));
 const { mockTrash } = vi.hoisted(() => ({
-    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn() },
+    mockTrash: { moveToTrash: vi.fn(), purgeExpiredTrash: vi.fn(), findInTrash: vi.fn(), removeFromTrash: vi.fn(),
+        withGranuleLock: (_id: string, task: () => Promise<unknown>) => task() },
 }));
 vi.mock("@/lib/granule-trash", () => mockTrash);
 vi.mock("@/services/cache-service", () => ({ cacheService: { invalidateProjectStructure: vi.fn() } }));

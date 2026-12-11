@@ -25,6 +25,7 @@ import {
     restoreRevisionsFromTrash,
     removeFromTrash,
     purgeExpiredTrash,
+    withGranuleLock,
     TRASH_RETENTION_DAYS,
 } from "@/lib/granule-trash";
 
@@ -50,10 +51,13 @@ const revisionRow = (id: string) => ({
 beforeEach(() => {
     vi.clearAllMocks();
     mockPrisma.granuleRevision.findMany.mockResolvedValue([]);
-    mockPrisma.deletedGranule.create.mockResolvedValue({});
+    // Chaque document rangé reçoit son identifiant dans la corbeille
+    mockPrisma.deletedGranule.create.mockImplementation(({ data }: { data: { granule_id: string } }) =>
+        Promise.resolve({ id: `copie-${data.granule_id}` }));
     mockPrisma.deletedGranule.findMany.mockResolvedValue([]);
     mockPrisma.deletedGranule.deleteMany.mockResolvedValue({ count: 0 });
-    mockPrisma.deletedRevision.create.mockResolvedValue({});
+    mockPrisma.deletedRevision.create.mockImplementation(({ data }: { data: { revision_id: string } }) =>
+        Promise.resolve({ id: `copie-${data.revision_id}` }));
     mockPrisma.deletedRevision.findMany.mockResolvedValue([]);
     mockPrisma.deletedRevision.deleteMany.mockResolvedValue({ count: 0 });
 });
@@ -130,27 +134,41 @@ describe("moveToTrash", () => {
     it("écarte d'abord les anciennes copies de ces éléments (ils existent, donc ont été restaurés)", async () => {
         mockPrisma.notion.findUnique.mockResolvedValue(notionRow());
         mockPrisma.deletedGranule.findMany.mockResolvedValue([{ root_id: "ancien" }]);
+        // Révisions restées d'une copie interrompue : leurs identifiants bloqueraient la copie
+        mockPrisma.deletedRevision.findMany.mockResolvedValue([{ root_id: "interrompu" }, { root_id: "ancien" }]);
 
         await moveToTrash({ type: "notion", id: NOTION, projectId: PROJECT, userId: USER });
 
         expect(mockPrisma.deletedGranule.findMany).toHaveBeenCalledWith({
             where: { granule_id: { in: [NOTION] } }, select: { root_id: true },
         });
-        expect(mockPrisma.deletedGranule.deleteMany).toHaveBeenCalledWith({ where: { root_id: { in: ["ancien"] } } });
-        expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledWith({ where: { root_id: { in: ["ancien"] } } });
+        expect(mockPrisma.deletedRevision.findMany).toHaveBeenCalledWith({
+            where: { notion_id: { in: [NOTION] } }, select: { root_id: true },
+        });
+        const groups = { where: { root_id: { in: ["ancien", "interrompu"] } } };
+        expect(mockPrisma.deletedGranule.deleteMany).toHaveBeenCalledWith(groups);
+        expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledWith(groups);
+        // Le ménage précède la copie
+        expect(mockPrisma.deletedRevision.deleteMany.mock.invocationCallOrder[0])
+            .toBeLessThan(mockPrisma.deletedGranule.create.mock.invocationCallOrder[0]);
     });
 
-    it("efface ce qu'elle a déjà écrit si une copie échoue, puis relance l'erreur", async () => {
+    it("si une copie échoue, efface ce qu'elle a écrit, et seulement cela, puis relance l'erreur", async () => {
         mockPrisma.notion.findUnique.mockResolvedValue(notionRow());
-        mockPrisma.granuleRevision.findMany.mockResolvedValue([{ id: "r1" }]);
-        mockPrisma.granuleRevision.findUnique.mockResolvedValue(revisionRow("r1"));
-        mockPrisma.deletedRevision.create.mockRejectedValue(new Error("document trop gros"));
+        mockPrisma.granuleRevision.findMany.mockResolvedValue([{ id: "r1" }, { id: "r2" }]);
+        mockPrisma.granuleRevision.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+            Promise.resolve(revisionRow(where.id)));
+        mockPrisma.deletedRevision.create
+            .mockResolvedValueOnce({ id: "copie-r1" })
+            .mockRejectedValueOnce(new Error("document trop gros"));
 
         await expect(moveToTrash({ type: "notion", id: NOTION, projectId: PROJECT, userId: USER }))
             .rejects.toThrow("document trop gros");
 
-        expect(mockPrisma.deletedGranule.deleteMany).toHaveBeenCalledWith({ where: { root_id: { in: [NOTION] } } });
-        expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledWith({ where: { root_id: { in: [NOTION] } } });
+        expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ["copie-r1"] } } });
+        expect(mockPrisma.deletedGranule.deleteMany).toHaveBeenCalledWith({ where: { id: { in: [] } } });
+        // Pas d'effacement par root_id : une autre copie du même élément n'est pas touchée
+        expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledTimes(1);
         expect(mockPrisma.deletedGranule.create).not.toHaveBeenCalled(); // l'élément vient après ses révisions
     });
 
@@ -171,7 +189,8 @@ describe("findInTrash", () => {
             item("paragraph", PARAGRAPH, CHAPTER, { para_id: PARAGRAPH, para_name: "§" }),
         ]);
 
-        expect(await findInTrash(PARAGRAPH)).toEqual({
+        const now = new Date("2026-12-31T00:00:00.000Z");
+        expect(await findInTrash(PARAGRAPH, now)).toEqual({
             type: "paragraph",
             project_id: PROJECT,
             granule: {
@@ -179,7 +198,10 @@ describe("findInTrash", () => {
                 notions: [{ notion_id: NOTION, notion_name: "Pile", notion_ydoc: YDOC }],
             },
         });
-        expect(mockPrisma.deletedGranule.findMany).toHaveBeenCalledWith({ where: { root_id: PARAGRAPH } });
+        // Une copie de plus de 30 jours n'est plus restaurable, même avant la purge
+        expect(mockPrisma.deletedGranule.findMany).toHaveBeenCalledWith({
+            where: { root_id: PARAGRAPH, deleted_at: { gte: new Date(now.getTime() - TRASH_RETENTION_DAYS * DAY) } },
+        });
     });
 
     it("renvoie null sans copie de l'élément supprimé", async () => {
@@ -225,5 +247,42 @@ describe("removeFromTrash / purgeExpiredTrash", () => {
         expect(mockPrisma.deletedRevision.deleteMany).toHaveBeenCalledWith({ where });
         expect(mockPrisma.deletedGranule.deleteMany.mock.invocationCallOrder[0])
             .toBeLessThan(mockPrisma.deletedRevision.deleteMany.mock.invocationCallOrder[0]);
+    });
+});
+
+describe("withGranuleLock", () => {
+    const deferred = () => {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => { release = resolve; });
+        return { promise, release };
+    };
+
+    it("exécute les opérations sur un même élément l'une après l'autre", async () => {
+        const order: string[] = [];
+        const first = deferred();
+        const a = withGranuleLock(NOTION, async () => { order.push("début 1"); await first.promise; order.push("fin 1"); return 1; });
+        const b = withGranuleLock(NOTION.toUpperCase(), async () => { order.push("début 2"); return 2; });
+
+        await Promise.resolve();
+        expect(order).toEqual(["début 1"]); // la seconde attend
+        first.release();
+
+        expect(await Promise.all([a, b])).toEqual([1, 2]);
+        expect(order).toEqual(["début 1", "fin 1", "début 2"]);
+    });
+
+    it("laisse passer en même temps les opérations sur des éléments différents", async () => {
+        const blocked = deferred();
+        const a = withGranuleLock(NOTION, () => blocked.promise);
+        expect(await withGranuleLock(PARAGRAPH, async () => "libre")).toBe("libre");
+        blocked.release();
+        await a;
+    });
+
+    it("un échec ne bloque pas l'opération suivante, et l'erreur revient à son appelant", async () => {
+        const failed = withGranuleLock(NOTION, async () => { throw new Error("échec"); });
+        const next = withGranuleLock(NOTION, async () => "suite");
+        await expect(failed).rejects.toThrow("échec");
+        expect(await next).toBe("suite");
     });
 });

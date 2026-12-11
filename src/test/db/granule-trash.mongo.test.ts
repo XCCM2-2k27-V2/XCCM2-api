@@ -155,15 +155,33 @@ describe.skipIf(!DB_URL)("corbeille sur MongoDB — historique de plus de 16 Mo"
         expect(await prisma.granuleRevision.count({ where: { notion_id: notionId } })).toBe(REVISIONS);
     }, 120_000);
 
-    it(`efface après ${TRASH_RETENTION_DAYS} jours tous les documents d'une suppression`, async () => {
+    it("un double clic sur « Supprimer » garde une seule copie, complète", async () => {
+        const statuses = await Promise.all([call(DELETE, "DELETE", notionId), call(DELETE, "DELETE", notionId)]);
+
+        // Une seule copie, avec tout l'historique
+        expect(await prisma.deletedGranule.count({ where: { root_id: notionId } })).toBe(1);
+        expect(await prisma.deletedRevision.count({ where: { root_id: notionId } })).toBe(REVISIONS);
+        // La seconde demande trouve l'élément déjà supprimé
+        expect(statuses.map((res) => res.status).sort()).toEqual([200, 404]);
+
+        expect((await call(POST, "POST", notionId)).status).toBe(201);
+        expect(await prisma.granuleRevision.count({ where: { notion_id: notionId } })).toBe(REVISIONS);
+    }, 120_000);
+
+    it(`ne restaure plus après ${TRASH_RETENTION_DAYS} jours, et efface alors tous les documents de la suppression`, async () => {
         expect((await call(DELETE, "DELETE", notionId)).status).toBe(200);
         expect(await prisma.deletedRevision.count({ where: { root_id: notionId } })).toBe(REVISIONS);
 
-        const later = new Date(Date.now() + (TRASH_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000);
-        await purgeExpiredTrash(later);
+        // La suppression date maintenant d'il y a 31 jours
+        const longAgo = new Date(Date.now() - (TRASH_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000);
+        await prisma.deletedGranule.updateMany({ where: { root_id: notionId }, data: { deleted_at: longAgo } });
+        await prisma.deletedRevision.updateMany({ where: { root_id: notionId }, data: { deleted_at: longAgo } });
 
+        // Plus d'annulation possible, même si l'effacement n'est pas encore passé
+        expect((await call(POST, "POST", notionId)).status).toBe(404);
+
+        await purgeExpiredTrash();
         expect(await prisma.deletedGranule.count({ where: { root_id: notionId } })).toBe(0);
         expect(await prisma.deletedRevision.count({ where: { root_id: notionId } })).toBe(0);
-        expect((await call(POST, "POST", notionId)).status).toBe(404); // plus rien à annuler
     }, 120_000);
 });
