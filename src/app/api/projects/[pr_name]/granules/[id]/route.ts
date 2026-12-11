@@ -46,7 +46,13 @@ import {
     findMentionsBrokenByDeletion,
     type BrokenMentionSource,
 } from "@/lib/notion-links";
-import { moveToTrash, findInTrash, removeFromTrash, purgeExpiredTrash } from "@/lib/granule-trash";
+import {
+    moveToTrash,
+    findInTrash,
+    restoreRevisionsFromTrash,
+    removeFromTrash,
+    purgeExpiredTrash,
+} from "@/lib/granule-trash";
 
 type RouteParams = {
     params: Promise<{ pr_name: string; id: string }>;
@@ -496,17 +502,9 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
 const objectId = z.string().regex(OBJECT_ID, "Identifiant invalide");
 const position = z.number().int().min(1);
 
-/** Document collaboratif, en base64 dans la copie. */
-const ydoc = z.string().nullish();
+/** Document collaboratif, gardé en binaire dans la corbeille. */
+const ydoc = z.instanceof(Uint8Array).nullish();
 
-const revisionTree = z.object({
-    id: objectId,
-    content_before: z.string(),
-    content_after: z.string(),
-    created_at: z.string().datetime(),
-    author_id: objectId,
-    project_id: objectId,
-});
 const notionTree = z.object({
     notion_id: objectId,
     owner_id: objectId.optional(),
@@ -514,7 +512,6 @@ const notionTree = z.object({
     notion_number: position,
     notion_content: z.string().default(""),
     notion_ydoc: ydoc,
-    revisions: z.array(revisionTree).default([]),
 });
 const paragraphTree = z.object({
     para_id: objectId,
@@ -544,7 +541,7 @@ const partTree = z.object({
     chapters: z.array(chapterTree).default([]),
 });
 
-/** Le granule tel que la corbeille l'a copié (les champs inconnus sont ignorés). */
+/** Le granule tel que la corbeille l'a reconstruit, sans ses révisions (remises à part). */
 const restoreSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("part"), granule: partTree.extend({ parent_pr: objectId }) }),
     z.object({ type: z.literal("chapter"), granule: chapterTree.extend({ parent_part: objectId }) }),
@@ -552,7 +549,6 @@ const restoreSchema = z.discriminatedUnion("type", [
     z.object({ type: z.literal("notion"), granule: notionTree.extend({ parent_para: objectId }) }),
 ]);
 
-type RevisionTree = z.infer<typeof revisionTree>;
 type NotionTree = z.infer<typeof notionTree>;
 type ParagraphTree = z.infer<typeof paragraphTree>;
 type ChapterTree = z.infer<typeof chapterTree>;
@@ -565,18 +561,12 @@ type OwnerFor = (originalOwnerId: string | undefined) => string;
 // Données de création imbriquées, identifiants d'origine conservés
 const ownedBy = (userId: string) => ({ connect: { user_id: userId } });
 /** Champ document collaboratif à recréer, absent s'il n'y en avait pas. */
-const ydocField = <K extends string>(field: K, base64: string | null | undefined) =>
-    (base64 ? { [field]: new Uint8Array(Buffer.from(base64, "base64")) } : {}) as Partial<Record<K, Uint8Array<ArrayBuffer>>>;
-const revisionData = (r: RevisionTree) => ({
-    id: r.id, content_before: r.content_before, content_after: r.content_after,
-    created_at: new Date(r.created_at),
-    author: { connect: { user_id: r.author_id } },
-    project: { connect: { pr_id: r.project_id } },
-});
+const ydocField = <K extends string>(field: K, bytes: Uint8Array | null | undefined) =>
+    (bytes ? { [field]: new Uint8Array(bytes) } : {}) as Partial<Record<K, Uint8Array<ArrayBuffer>>>;
 const notionData = (n: NotionTree, ownerFor: OwnerFor) => ({
     notion_id: n.notion_id, notion_name: n.notion_name, notion_number: n.notion_number,
     notion_content: n.notion_content, ...ydocField("notion_ydoc", n.notion_ydoc),
-    owner: ownedBy(ownerFor(n.owner_id)), revisions: { create: n.revisions.map(revisionData) },
+    owner: ownedBy(ownerFor(n.owner_id)),
 });
 const paragraphData = (p: ParagraphTree, ownerFor: OwnerFor) => ({
     para_id: p.para_id, para_name: p.para_name, para_number: p.para_number, para_intro: p.para_intro ?? null,
@@ -665,6 +655,7 @@ function restorePlan(req: RestoreRequest) {
                 sameName: () => prisma.part.findFirst({ where: { parent_pr: g.parent_pr, part_title: g.part_title } }),
                 shift: () => renumberPartsAfterUpdate(g.parent_pr, AFTER_LAST, g.part_number, g.part_id),
                 unshift: () => renumberPartsAfterDelete(g.parent_pr, g.part_number),
+                remove: () => prisma.part.delete({ where: { part_id: g.part_id } }),
                 create: (ownerFor: OwnerFor) => prisma.part.create({
                     data: { ...partData(g, ownerFor), project: { connect: { pr_id: g.parent_pr } } },
                 }),
@@ -677,6 +668,7 @@ function restorePlan(req: RestoreRequest) {
                 sameName: () => prisma.chapter.findFirst({ where: { parent_part: g.parent_part, chapter_title: g.chapter_title } }),
                 shift: () => renumberChaptersAfterUpdate(g.parent_part, AFTER_LAST, g.chapter_number, g.chapter_id),
                 unshift: () => renumberChaptersAfterDelete(g.parent_part, g.chapter_number),
+                remove: () => prisma.chapter.delete({ where: { chapter_id: g.chapter_id } }),
                 create: (ownerFor: OwnerFor) => prisma.chapter.create({
                     data: { ...chapterData(g, ownerFor), part: { connect: { part_id: g.parent_part } } },
                 }),
@@ -689,6 +681,7 @@ function restorePlan(req: RestoreRequest) {
                 sameName: () => prisma.paragraph.findFirst({ where: { parent_chapter: g.parent_chapter, para_name: g.para_name } }),
                 shift: () => renumberParagraphsAfterUpdate(g.parent_chapter, AFTER_LAST, g.para_number, g.para_id),
                 unshift: () => renumberParagraphsAfterDelete(g.parent_chapter, g.para_number),
+                remove: () => prisma.paragraph.delete({ where: { para_id: g.para_id } }),
                 create: (ownerFor: OwnerFor) => prisma.paragraph.create({
                     data: { ...paragraphData(g, ownerFor), chapter: { connect: { chapter_id: g.parent_chapter } } },
                 }),
@@ -701,6 +694,7 @@ function restorePlan(req: RestoreRequest) {
                 sameName: () => prisma.notion.findFirst({ where: { parent_para: g.parent_para, notion_name: g.notion_name } }),
                 shift: () => renumberNotionsAfterUpdate(g.parent_para, AFTER_LAST, g.notion_number, g.notion_id),
                 unshift: () => renumberNotionsAfterDelete(g.parent_para, g.notion_number),
+                remove: () => prisma.notion.delete({ where: { notion_id: g.notion_id } }),
                 create: (ownerFor: OwnerFor) => prisma.notion.create({
                     data: { ...notionData(g, ownerFor), paragraph: { connect: { para_id: g.parent_para } } },
                 }),
@@ -731,8 +725,9 @@ async function accessibleParentProject(
  *     summary: Restaurer un granule supprimé (annulation)
  *     description: >
  *       Recrée le granule {id} et toute sa descendance depuis la copie gardée par DELETE
- *       (corbeille, 30 jours) : identifiants d'origine, position (les éléments suivants
- *       sont décalés), documents collaboratifs et révisions des notions. Les mentions qui
+ *       (corbeille, 30 jours ; un document par élément et par révision) : identifiants
+ *       d'origine, position (les éléments suivants sont décalés), documents collaboratifs
+ *       et révisions des notions. Les mentions qui
  *       le visaient redeviennent valides. Chaque élément garde son auteur s'il est encore
  *       membre du projet ; sinon il revient à l'utilisateur qui restaure. Le corps de la
  *       requête est ignoré : seule la copie du serveur fait foi.
@@ -781,7 +776,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
         const project = projects.find((p) => p.pr_id === trashed?.project_id);
         if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
 
-        const parsed = restoreSchema.safeParse({ type: trashed.granule_type, granule: trashed.snapshot });
+        const parsed = restoreSchema.safeParse({ type: trashed.type, granule: trashed.granule });
         if (!parsed.success || rootIdOf(parsed.data) !== id) {
             console.error("[granules/POST] Copie illisible :", parsed.error?.issues);
             return serverErrorResponse("La copie de l'élément supprimé est illisible");
@@ -815,6 +810,15 @@ export async function POST(request: NextRequest, context: RouteParams) {
         try {
             await plan.create(ownerFor);
         } catch (error) {
+            await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
+            throw error;
+        }
+        // Révisions une à une (ensemble, elles dépassent souvent la limite de MongoDB). En cas
+        // d'échec, on revient en arrière : la copie reste dans la corbeille pour réessayer.
+        try {
+            await restoreRevisionsFromTrash(id);
+        } catch (error) {
+            await plan.remove().catch((err) => console.error("[granules/POST] Élément restauré non retiré :", err));
             await plan.unshift().catch((err) => console.error("[granules/POST] Renumérotation non annulée :", err));
             throw error;
         }

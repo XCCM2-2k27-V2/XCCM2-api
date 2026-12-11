@@ -3,7 +3,8 @@
  * POST /api/projects/[pr_name]/granules/[id].
  *
  * La restauration part de la copie que DELETE a gardée dans la corbeille
- * (src/lib/granule-trash.ts), jamais de ce qu'envoie le navigateur : l'élément
+ * (src/lib/granule-trash.ts, simulée ici ; elle a ses propres tests, dont un sur une
+ * vraie base MongoDB), jamais de ce qu'envoie le navigateur : l'élément
  * revient à l'identique (identifiants, place, auteurs, document collaboratif,
  * révisions) et les identifiants d'un élément supprimé ne peuvent être repris
  * que par sa propre restauration, dans son projet.
@@ -12,7 +13,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
 const { mockPrisma, helpers, links, cache, trash } = vi.hoisted(() => {
-    const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), count: vi.fn() });
+    const model = () => ({ findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), count: vi.fn(), delete: vi.fn() });
     return {
         mockPrisma: {
             project: { findMany: vi.fn() },
@@ -33,6 +34,7 @@ const { mockPrisma, helpers, links, cache, trash } = vi.hoisted(() => {
         cache: { invalidateProjectStructure: vi.fn() },
         trash: {
             findInTrash: vi.fn(),
+            restoreRevisionsFromTrash: vi.fn(),
             removeFromTrash: vi.fn(),
             moveToTrash: vi.fn(),
             purgeExpiredTrash: vi.fn(),
@@ -62,18 +64,13 @@ const NOTION_2 = "b00000000000000000000005";
 /** Collaborateur (invitation acceptée) du projet, auteur de la notion supprimée. */
 const AUTHOR = "c00000000000000000000001";
 const STRANGER = "c00000000000000000000002";
-const REVISION = "d00000000000000000000001";
 
 const MENTION = `<a data-type="notion-mention" data-reference-id="${NOTION_1}">x</a>`;
 
-/** Notion supprimée telle que la corbeille l'a copiée (document collaboratif en base64). */
+/** Notion supprimée telle que la corbeille la reconstruit (document collaboratif en binaire). */
 const NOTION_SNAPSHOT = {
     notion_id: NOTION, notion_name: "Pile", notion_number: 2, notion_content: "<p>pile</p>",
-    notion_ydoc: "AQID", parent_para: PARA, owner_id: AUTHOR,
-    revisions: [{
-        id: REVISION, content_before: "<p>p</p>", content_after: "<p>pile</p>",
-        created_at: "2026-12-01T10:00:00.000Z", notion_id: NOTION, project_id: MY_PROJECT, author_id: AUTHOR,
-    }],
+    notion_ydoc: new Uint8Array([1, 2, 3]), parent_para: PARA, owner_id: AUTHOR,
 };
 
 /** Partie supprimée avec toute sa descendance. */
@@ -86,16 +83,16 @@ const PART_SNAPSHOT = {
         paragraphs: [{
             para_id: PARAGRAPH, para_name: "Paragraphe 1", para_number: 1, parent_chapter: CHAPTER, owner_id: USER,
             notions: [
-                { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", parent_para: PARAGRAPH, owner_id: USER, revisions: [] },
-                { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, parent_para: PARAGRAPH, owner_id: USER, revisions: [] },
+                { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", parent_para: PARAGRAPH, owner_id: USER },
+                { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, parent_para: PARAGRAPH, owner_id: USER },
             ],
         }],
     }],
 };
 
-/** La corbeille contient une copie de l'élément `snapshot`, supprimé du projet `projectId`. */
-function givenTrash(type: string, snapshot: object, projectId = MY_PROJECT) {
-    trash.findInTrash.mockResolvedValue({ granule_type: type, project_id: projectId, snapshot });
+/** La corbeille contient une copie de l'élément `granule`, supprimé du projet `projectId`. */
+function givenTrash(type: string, granule: object, projectId = MY_PROJECT) {
+    trash.findInTrash.mockResolvedValue({ type, project_id: projectId, granule });
 }
 
 /** Le paragraphe parent PARA existe et appartient au projet `projectId`. */
@@ -129,8 +126,10 @@ beforeEach(() => {
         mockPrisma[model].findFirst.mockResolvedValue(null);
         mockPrisma[model].create.mockResolvedValue({});
         mockPrisma[model].count.mockResolvedValue(0);
+        mockPrisma[model].delete.mockResolvedValue({});
     }
     trash.findInTrash.mockResolvedValue(null);
+    trash.restoreRevisionsFromTrash.mockResolvedValue(undefined);
     trash.removeFromTrash.mockResolvedValue(undefined);
 });
 
@@ -140,7 +139,7 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
         givenTrash("notion", NOTION_SNAPSHOT);
     });
 
-    it("la recrée depuis la corbeille, à l'identique : place, auteur, document collaboratif, révisions", async () => {
+    it("la recrée depuis la corbeille, à l'identique : place, auteur, document collaboratif", async () => {
         const res = await post();
 
         expect(res.status).toBe(201);
@@ -151,15 +150,28 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
                 notion_id: NOTION, notion_name: "Pile", notion_number: 2, notion_content: "<p>pile</p>",
                 notion_ydoc: new Uint8Array([1, 2, 3]),
                 owner: { connect: { user_id: AUTHOR } },
-                revisions: { create: [{
-                    id: REVISION, content_before: "<p>p</p>", content_after: "<p>pile</p>",
-                    created_at: new Date("2026-12-01T10:00:00.000Z"),
-                    author: { connect: { user_id: AUTHOR } },
-                    project: { connect: { pr_id: MY_PROJECT } },
-                }] },
                 paragraph: { connect: { para_id: PARA } },
             },
         });
+    });
+
+    it("remet son historique depuis la corbeille, une fois la notion recréée", async () => {
+        await post();
+        expect(trash.restoreRevisionsFromTrash).toHaveBeenCalledWith(NOTION);
+        expect(mockPrisma.notion.create.mock.invocationCallOrder[0])
+            .toBeLessThan(trash.restoreRevisionsFromTrash.mock.invocationCallOrder[0]);
+    });
+
+    it("revient en arrière si l'historique ne peut pas être remis : la copie reste pour réessayer", async () => {
+        trash.restoreRevisionsFromTrash.mockRejectedValue(new Error("base indisponible"));
+        vi.spyOn(console, "error").mockImplementation(() => {});
+
+        const res = await post();
+
+        expect(res.status).toBe(500);
+        expect(mockPrisma.notion.delete).toHaveBeenCalledWith({ where: { notion_id: NOTION } });
+        expect(helpers.renumberNotionsAfterDelete).toHaveBeenCalledWith(PARA, 2);
+        expect(trash.removeFromTrash).not.toHaveBeenCalled();
     });
 
     it("ne tient pas compte de ce qu'envoie le navigateur", async () => {
@@ -237,7 +249,6 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
         expect(res.status).toBe(201);
         expect(helpers.renumberPartsAfterUpdate).toHaveBeenCalledWith(MY_PROJECT, expect.any(Number), 2, PART);
         const owner = { connect: { user_id: USER } };
-        const noRevision = { create: [] };
         expect(mockPrisma.part.create).toHaveBeenCalledWith({
             data: {
                 part_id: PART, part_title: "Partie 2", part_number: 2, part_intro: "<p>intro</p>", owner,
@@ -247,8 +258,8 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
                     paragraphs: { create: [{
                         para_id: PARAGRAPH, para_name: "Paragraphe 1", para_number: 1, para_intro: null, owner,
                         notions: { create: [
-                            { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", owner, revisions: noRevision },
-                            { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, owner, revisions: noRevision },
+                            { notion_id: NOTION_1, notion_name: "A", notion_number: 1, notion_content: "<p>a</p>", owner },
+                            { notion_id: NOTION_2, notion_name: "B", notion_number: 2, notion_content: `<p>${MENTION}</p>`, owner },
                         ] },
                     }] },
                 }] },

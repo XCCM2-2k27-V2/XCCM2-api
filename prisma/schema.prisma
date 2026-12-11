@@ -291,23 +291,46 @@ model NotionLink {
   @@map("notion_links")
 }
 
-/// Corbeille : copie d'un granule supprimé par DELETE /granules/{id}, avec toute sa
-/// descendance (contenu, documents collaboratifs, auteurs, révisions des notions).
-/// L'annulation restaure uniquement depuis cette copie : les identifiants d'un
-/// élément supprimé ne peuvent être repris que par sa propre restauration, dans
-/// son projet. Les copies de plus de 30 jours sont effacées à chaque suppression.
+/// Corbeille. Avant de supprimer un granule, DELETE /granules/{id} range ici un
+/// document par élément supprimé (DeletedGranule) et un par révision de ses notions
+/// (DeletedRevision), reliés par root_id, l'identifiant de l'élément dont la
+/// suppression a été demandée. Chaque copie a ainsi la taille du document d'origine et
+/// tient sous la limite de 16 Mo de MongoDB, même quand l'historique complet la
+/// dépasse (les images sont en base64 dans le texte).
+/// L'annulation restaure uniquement depuis ces copies ; tout est effacé après 30 jours.
 model DeletedGranule {
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  granule_id   String   @unique @db.ObjectId // racine supprimée
+  root_id      String   @db.ObjectId // élément dont la suppression a été demandée
+  granule_id   String   @unique @db.ObjectId
   granule_type String // part | chapter | paragraph | notion
+  parent_id    String   @db.ObjectId
+  data         Json // champs de l'élément, sans ses enfants ni son document collaboratif
+  ydoc         Bytes? // document collaboratif, gardé en binaire
   project_id   String   @db.ObjectId
-  snapshot     Json // le granule et sa descendance, tels que lus avant la suppression
   deleted_by   String   @db.ObjectId
-  deleted_at   DateTime @default(now())
+  deleted_at   DateTime
 
-  @@index([project_id])
+  @@index([root_id])
   @@index([deleted_at])
   @@map("deleted_granules")
+}
+
+/// Révision d'une notion supprimée (voir DeletedGranule), identifiant d'origine compris.
+model DeletedRevision {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  root_id        String   @db.ObjectId
+  revision_id    String   @unique @db.ObjectId
+  notion_id      String   @db.ObjectId
+  project_id     String   @db.ObjectId
+  author_id      String   @db.ObjectId
+  content_before String
+  content_after  String
+  created_at     DateTime
+  deleted_at     DateTime
+
+  @@index([root_id])
+  @@index([deleted_at])
+  @@map("deleted_revisions")
 }
 
 // 1. Définition de l'énumération (Note: MongoDB supporte les enums via Prisma)
