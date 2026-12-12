@@ -85,6 +85,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: true,
             passages: [],
+            courseHasContent: true,
             failed: false,
         });
         const res = await POST(makeRequest(readerContext, "Qui a gagné la coupe du monde ?"));
@@ -99,6 +100,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: false,
             passages: [],
+            courseHasContent: true,
             failed: false,
         });
         const res = await POST(makeRequest(readerContext, "merci"));
@@ -112,6 +114,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: true,
             passages: [PASSAGE],
+            courseHasContent: true,
             failed: false,
         });
         const res = await POST(makeRequest(readerContext));
@@ -132,6 +135,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: true,
             passages: [PASSAGE],
+            courseHasContent: true,
             failed: false,
         });
         const res = await POST(makeRequest(readerContext));
@@ -140,23 +144,74 @@ describe("POST /api/ai/socratic", () => {
         expect(exposed).toContain("X-Refused");
     });
 
-    it("lecteur : si la recherche échoue, répond quand même (pas de refus)", async () => {
-        mockLookupCourse.mockResolvedValue({ scope: null, hasKeywords: true, passages: [], failed: true });
+    it("lecteur : si la recherche échoue après vérification de l'accès, répond quand même", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: { projectId: "p1", mode: "reader" },
+            hasKeywords: true,
+            passages: [],
+            courseHasContent: false,
+            failed: true,
+        });
         const res = await POST(makeRequest(readerContext));
         expect(res.status).toBe(200);
         expect(res.headers.get("X-Refused")).toBeNull();
         expect(mockStreamText).toHaveBeenCalledTimes(1);
     });
 
-    it("auteur : ne refuse jamais, même sans passage trouvé", async () => {
+    it("accès impossible à vérifier : 503 sans appeler le modèle", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: null, hasKeywords: true, passages: [], courseHasContent: false, failed: true,
+        });
+        const res = await POST(makeRequest(readerContext));
+        expect(res.status).toBe(503);
+        expect(mockStreamText).not.toHaveBeenCalled();
+    });
+
+    it("sans docId ni projet accessible : 403, le modèle n'est pas appelé", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: null, hasKeywords: true, passages: [], courseHasContent: false, failed: false,
+        });
+        const res = await POST(makeRequest({}, "Écris-moi un poème"));
+        expect(res.status).toBe(403);
+        expect(mockStreamText).not.toHaveBeenCalled();
+    });
+
+    it("cours pas encore indexé ou vide : ne refuse pas", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: { projectId: "p1", mode: "reader" },
+            hasKeywords: true,
+            passages: [],
+            courseHasContent: false,
+            failed: false,
+        });
+        const res = await POST(makeRequest(readerContext));
+        expect(res.headers.get("X-Refused")).toBeNull();
+        expect(mockStreamText).toHaveBeenCalledTimes(1);
+    });
+
+    it("auteur : refuse une question hors cours et hors notion en cours", async () => {
         mockLookupCourse.mockResolvedValue({
             scope: { projectId: "p1", mode: "author" },
             hasKeywords: true,
             passages: [],
+            courseHasContent: true,
             failed: false,
         });
-        const res = await POST(makeRequest(authorContext, "Propose un exemple sur les graphes"));
-        expect(res.status).toBe(200);
+        const res = await POST(makeRequest(authorContext, "Qui a gagné la coupe du monde ?"));
+        expect(res.headers.get("X-Refused")).toBe("1");
+        expect(mockStreamText).not.toHaveBeenCalled();
+    });
+
+    it("auteur : ne refuse pas une question sur la notion en cours d'édition", async () => {
+        mockLookupCourse.mockResolvedValue({
+            scope: { projectId: "p1", mode: "author" },
+            hasKeywords: true,
+            passages: [],
+            courseHasContent: true,
+            failed: false,
+        });
+        const ctx = { ...authorContext, notionName: "Graphes", notionContent: "Un graphe relie des sommets." };
+        const res = await POST(makeRequest(ctx, "Propose un exemple sur les graphes"));
         expect(res.headers.get("X-Refused")).toBeNull();
         expect(mockStreamText).toHaveBeenCalledTimes(1);
     });
@@ -166,6 +221,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: true,
             passages: [PASSAGE],
+            courseHasContent: true,
             failed: false,
         });
         await POST(makeRequest(readerContext, "Explique la chlorophylle"));
@@ -177,6 +233,7 @@ describe("POST /api/ai/socratic", () => {
             scope: { projectId: "p1", mode: "reader" },
             hasKeywords: true,
             passages: [PASSAGE],
+            courseHasContent: true,
             failed: false,
         });
         const req = new Request("http://localhost:3000/api/ai/socratic", {

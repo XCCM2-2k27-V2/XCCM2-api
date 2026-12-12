@@ -14,6 +14,7 @@ API REST de la plateforme XCCM 2, construite avec Next.js 15, Prisma et MongoDB.
 - [Tests](#tests)
 - [Documentation interactive](#documentation-interactive)
 - [Serveur Synapse](#serveur-synapse)
+- [Assistant IA](#assistant-ia)
 - [Déploiement](#déploiement)
 
 ---
@@ -257,6 +258,34 @@ npm run synapse              # ws://localhost:1234
 
 ---
 
+## Assistant IA
+
+Tous les appels au modèle passent par `src/lib/ai/provider.ts`. Le fournisseur se choisit dans le `.env` :
+
+| Variable | Rôle |
+|---|---|
+| `AI_PROVIDER` | `mistral` (défaut, clé `MISTRAL_API_KEY`) ou `hosted` (modèle hébergé, API compatible OpenAI : Ollama, vLLM…) |
+| `AI_BASE_URL` | Adresse du modèle hébergé, ex. `http://localhost:11434/v1` |
+| `AI_MODEL` / `AI_MODEL_FAST` | Modèle principal / modèle léger (reformulation) |
+
+### Index des passages du cours
+
+L'assistant ne répond qu'à partir du cours : il cherche les passages pertinents dans la collection `course_passages`, puis cite les notions utilisées. Une question dont aucun passage ne correspond est refusée sans appeler le modèle.
+
+L'index est tenu à jour automatiquement : à l'enregistrement d'une notion, au renommage d'un paragraphe, à l'import, à la restauration d'une révision et à la création depuis un modèle. Un cours qui n'a jamais été indexé (créé avant l'assistant) l'est à la volée à la première question : en attendant, aucune question n'est refusée.
+
+Pour indexer tous les cours d'un coup, par exemple après un déploiement ou un changement du format de l'index (`INDEX_VERSION` dans `src/lib/ai/retrieval.ts`) :
+
+```bash
+npx tsx scripts/reindex-passages.ts
+```
+
+Le script lit `DATABASE_URL` dans le `.env`, réindexe chaque notion (les notions inchangées sont ignorées grâce à leur empreinte) et supprime les passages des notions qui n'existent plus. On peut le relancer sans risque.
+
+Côté étudiant, quand le document lu est une version figée (classe), la recherche se fait dans cette version publiée et non dans les brouillons de l'auteur.
+
+---
+
 ## Déploiement
 
 ### Backend API → Vercel
@@ -287,3 +316,4 @@ Voir le guide complet : [README-SYNAPSE-DEPLOY.md](./README-SYNAPSE-DEPLOY.md)
 | `npm run synapse` | Serveur WebSocket Hocuspocus |
 | `npx prisma generate` | Régénérer le client Prisma |
 | `npx prisma studio` | Interface GUI base de données |
+| `npx tsx scripts/reindex-passages.ts` | Réindexer tous les cours pour l'assistant IA |

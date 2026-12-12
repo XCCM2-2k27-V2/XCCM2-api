@@ -2,7 +2,14 @@ import { createHash } from 'crypto';
 import prisma from '../prisma';
 
 const PASSAGE_SIZE = 800;
-const MIN_SCORE = 0.3;
+/** Part minimale des mots-clés trouvés (1 sur 5 suffit, ex. « différence entre pile et file »). */
+const MIN_SCORE = 0.2;
+/**
+ * Version du format d'index, préfixe de content_hash. La changer force la réindexation
+ * des cours au prochain appel de ensureProjectIndexed (v2 : noms de notion et de
+ * paragraphe inclus dans text_norm).
+ */
+export const INDEX_VERSION = 'v2';
 
 export interface FoundPassage {
   notionName: string;
@@ -11,12 +18,29 @@ export interface FoundPassage {
   score: number;
 }
 
+/** Passage candidat, avant calcul du score. */
+export interface PassageRow {
+  notion_name: string;
+  para_name: string;
+  text: string;
+  text_norm: string;
+}
+
+/**
+ * Texte normalisé d'un passage : les noms de la notion et du paragraphe y sont inclus,
+ * pour qu'une question sur un mot présent seulement dans le titre (« Qu'est-ce qu'une
+ * pile ? » sur la notion « Pile ») trouve le passage.
+ */
+export function passageNorm(notionName: string, paraName: string, text: string): string {
+  return normalizeText(`${notionName}\n${paraName}\n${text}`);
+}
+
 /** Minuscules + suppression des accents, pour comparer sans tenir compte de la forme. */
 export function normalizeText(s: string): string {
   return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-function htmlToText(html: string): string {
+export function htmlToText(html: string): string {
   return html
     .replace(/<\/(p|h[1-6]|li|div|tr)>/gi, '\n')
     .replace(/<br\s*\/?>/gi, '\n')
@@ -62,9 +86,9 @@ export async function indexNotion(notionId: string): Promise<void> {
   const text = htmlToText(notion.notion_content ?? '');
 
   // le hash couvre aussi les noms : renommer une notion réindexe ses passages
-  const hash = createHash('sha256')
-    .update(`${projectId}|${notion.notion_name}|${paraName}|${text}`)
-    .digest('hex');
+  const hash =
+    `${INDEX_VERSION}:` +
+    createHash('sha256').update(`${projectId}|${notion.notion_name}|${paraName}|${text}`).digest('hex');
 
   const existing = await prisma.coursePassage.findFirst({
     where: { notion_id: notionId },
@@ -72,7 +96,9 @@ export async function indexNotion(notionId: string): Promise<void> {
   });
   if (existing?.content_hash === hash) return; // rien n'a changé
 
+  // Notion vide : un passage vide garde son nom cherchable et marque le cours comme indexé
   const passages = splitIntoPassages(text);
+  if (passages.length === 0) passages.push('');
 
   await prisma.$transaction([
     prisma.coursePassage.deleteMany({ where: { notion_id: notionId } }),
@@ -84,7 +110,7 @@ export async function indexNotion(notionId: string): Promise<void> {
         para_name: paraName,
         position: i,
         text: p,
-        text_norm: normalizeText(p),
+        text_norm: passageNorm(notion.notion_name, paraName, p),
         content_hash: hash,
       })),
     }),
@@ -112,6 +138,7 @@ const STOP_WORDS = new Set([
   'resume', 'resumer', 'resumez', 'detail', 'details', 'detaille', 'detailler', 'developpe',
   'explication', 'explications', 'expliques', 'expliquez', 'signifie',
   'aide', 'aider', 'aidez', 'besoin', 'question', 'questions', 'reponse', 'repondre',
+  'entre', 'quoi', 'sert', 'servir', 'utilise', 'utiliser', 'definition', 'definir',
 ]);
 
 export function extractKeywords(question: string): string[] {
@@ -138,6 +165,12 @@ export async function searchPassages(
     take: 60,
   });
 
+  return rankPassages(rows, words, k);
+}
+
+/** Score = part des mots-clés présents dans le passage (noms compris). */
+export function rankPassages(rows: PassageRow[], words: string[], k = 4): FoundPassage[] {
+  if (words.length === 0) return [];
   return rows
     .map((r) => ({
       notionName: r.notion_name,
@@ -148,6 +181,56 @@ export async function searchPassages(
     .filter((p) => p.score >= MIN_SCORE)
     .sort((a, b) => b.score - a.score)
     .slice(0, k);
+}
+
+/**
+ * Passages d'un document publié figé (snapshot JSON parties → chapitres → paragraphes →
+ * notions) : l'étudiant n'est interrogé que sur ce qui a été publié, pas sur les brouillons.
+ */
+export function passagesFromSnapshot(structure: unknown): PassageRow[] {
+  const rows: PassageRow[] = [];
+  const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+  for (const part of list(structure)) {
+    for (const chapter of list(part?.chapters)) {
+      for (const para of list(chapter?.paragraphs)) {
+        const paraName = String(para?.para_name ?? '');
+        for (const notion of list(para?.notions)) {
+          const notionName = String(notion?.notion_name ?? '');
+          const texts = splitIntoPassages(htmlToText(String(notion?.notion_content ?? '')));
+          if (texts.length === 0) texts.push('');
+          for (const text of texts) {
+            rows.push({
+              notion_name: notionName,
+              para_name: paraName,
+              text,
+              text_norm: passageNorm(notionName, paraName, text),
+            });
+          }
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+export function searchSnapshot(structure: unknown, question: string, k = 4): FoundPassage[] {
+  const words = extractKeywords(question);
+  if (words.length === 0) return [];
+  return rankPassages(passagesFromSnapshot(structure), words, k);
+}
+
+/**
+ * Indexe le projet s'il ne l'est pas encore au format courant (cours créés avant
+ * l'assistant, ou index d'une version précédente). Renvoie true si le projet a au moins
+ * un passage indexé, false si le cours est vide ou si l'indexation a échoué.
+ */
+export async function ensureProjectIndexed(projectId: string): Promise<boolean> {
+  const current = { project_id: projectId, content_hash: { startsWith: `${INDEX_VERSION}:` } };
+  if (await prisma.coursePassage.findFirst({ where: current, select: { passage_id: true } })) {
+    return true;
+  }
+  await indexProjectSafe(projectId);
+  return !!(await prisma.coursePassage.findFirst({ where: current, select: { passage_id: true } }));
 }
 
 export async function indexNotionSafe(notionId: string): Promise<void> {

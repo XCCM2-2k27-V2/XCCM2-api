@@ -11,8 +11,12 @@ const mockPrisma = vi.hoisted(() => ({
 const mockRephrase = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
-vi.mock("@/lib/chatbot", () => ({ rephraseNotion: mockRephrase }));
+vi.mock("@/lib/chatbot", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/lib/chatbot")>();
+    return { ...actual, rephraseNotion: mockRephrase };
+});
 
+import { RephraseTooLongError, rephraseTokenBudget } from "@/lib/chatbot";
 import { POST } from "@/app/api/projects/[pr_name]/parts/[part_title]/chapters/[chapter_title]/paragraphs/[para_name]/notions/[notion_name]/rephrase/route";
 
 const USER_ID = "507f1f77bcf86cd799439011";
@@ -98,5 +102,34 @@ describe("POST .../rephrase — validation et reformulation", () => {
     it("reformule le contenu en base quand aucun contenu n'est fourni", async () => {
         await call({ style: "formal" });
         expect(mockRephrase).toHaveBeenCalledWith("<p>Contenu en base</p>", { style: "formal" });
+    });
+});
+
+describe("POST .../rephrase — actions et longueur", () => {
+    it.each(["correct", "english", "example"])("accepte l'action %s", async (style) => {
+        const res = await call({ style, content: "abc" });
+        expect(res.status).toBe(200);
+        expect(mockRephrase).toHaveBeenCalledWith("abc", { style });
+    });
+
+    it("422 quand la reformulation serait tronquée, au lieu d'un texte coupé", async () => {
+        mockRephrase.mockRejectedValue(new RephraseTooLongError());
+        const res = await call({ style: "simple", content: "x".repeat(20000) });
+        expect(res.status).toBe(422);
+    });
+});
+
+describe("rephraseTokenBudget", () => {
+    it("garde au moins 1000 jetons pour un texte court", () => {
+        expect(rephraseTokenBudget("court", "simple")).toBe(1000);
+    });
+
+    it("grandit avec la longueur du texte (plus de limite fixe à 1000)", () => {
+        expect(rephraseTokenBudget("x".repeat(6000), "simple")).toBe(4000);
+        expect(rephraseTokenBudget("x".repeat(6000), "detailed")).toBe(6000);
+    });
+
+    it("reste borné", () => {
+        expect(rephraseTokenBudget("x".repeat(50000), "detailed")).toBe(16000);
     });
 });

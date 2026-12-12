@@ -7,7 +7,7 @@ import {
   sanitizeContextContent,
   formatPassagesForPrompt,
 } from '@/lib/ai/prompts';
-import { lookupCourse, lastUserQuestions, toSources } from '@/lib/ai/course-access';
+import { lookupCourse, lastUserQuestions, shouldRefuse, toSources } from '@/lib/ai/course-access';
 
 export const maxDuration = 60;
 
@@ -35,7 +35,9 @@ export const maxDuration = 60;
  *       200:
  *         description: Flux de texte brut (text/plain; charset=utf-8)
  *       403:
- *         description: Accès au cours refusé
+ *         description: Accès au cours refusé (docId ou projectName absent ou non autorisé)
+ *       503:
+ *         description: Accès au cours impossible à vérifier
  */
 
 const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
@@ -79,20 +81,28 @@ export async function POST(req: Request) {
 
     // --- Recherche dans le cours ---
     const { question: lastUserMessage, previous: previousUserMessage } = lastUserQuestions(coreMessages);
-    const isReader = typeof context?.docId === 'string' && context.docId.length > 0;
     const lookup = await lookupCourse(userId, context, lastUserMessage, previousUserMessage);
 
-    if (isReader && !lookup.failed) {
-      if (!lookup.scope) {
-        return Response.json({ error: 'Accès au cours refusé' }, { status: 403, headers: corsHeaders });
-      }
-      if (lookup.hasKeywords && lookup.passages.length === 0) {
-        // Refus fait par le CODE : le modèle n'est pas appelé
-        return new Response(REFUSAL_MESSAGE, {
-          status: 200,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Refused': '1', ...corsHeaders },
-        });
-      }
+    // Accès vérifié dans les deux modes (docId pour le lecteur, projectName pour l'auteur) :
+    // sans cours accessible, le modèle n'est pas appelé.
+    if (!lookup.scope) {
+      return lookup.failed
+        ? Response.json({ error: 'Assistant momentanément indisponible' }, { status: 503, headers: corsHeaders })
+        : Response.json({ error: 'Accès au cours refusé' }, { status: 403, headers: corsHeaders });
+    }
+
+    // Côté auteur, la notion en cours d'édition (pas encore indexée) compte aussi comme cours.
+    // Côté lecteur, seul le cours publié compte : le contenu envoyé par le client n'est pas fiable.
+    const localText =
+      lookup.scope.mode === 'author'
+        ? `${context?.notionName ?? ''}\n${context?.notionContent ?? ''}`
+        : '';
+    if (shouldRefuse(lookup, lastUserMessage, localText)) {
+      // Refus fait par le CODE : le modèle n'est pas appelé
+      return new Response(REFUSAL_MESSAGE, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Refused': '1', ...corsHeaders },
+      });
     }
 
     const sources = toSources(lookup.passages);

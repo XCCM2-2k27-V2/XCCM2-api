@@ -16,7 +16,17 @@ export type RephraseStyle =
     | "english"
     | "summary"
     | "detailed"
+    | "correct"
+    | "example"
     | (string & {});
+
+/** Le modèle a atteint sa limite de sortie : la reformulation serait tronquée. */
+export class RephraseTooLongError extends Error {
+    constructor() {
+        super("Texte trop long pour être reformulé en une fois : sélectionnez un passage plus court");
+        this.name = "RephraseTooLongError";
+    }
+}
 
 export interface RephraseOptions {
     style: RephraseStyle;
@@ -70,6 +80,18 @@ function buildPedagogicalPrompt(content: string, style: RephraseStyle): {
                 "Développe le contenu avec davantage de détails, d'explications et, si utile, de petites analogies simples.";
             break;
 
+        case "correct":
+            styleInstruction =
+                "Corrige uniquement l'orthographe, la grammaire, la ponctuation et la typographie. " +
+                "Ne change ni le sens, ni le vocabulaire technique, ni la structure.";
+            break;
+
+        case "example":
+            styleInstruction =
+                "Reprends le contenu tel quel, puis ajoute à la fin un court exemple concret qui l'illustre, " +
+                "introduit par « Exemple : ». L'exemple doit découler du contenu, sans fait nouveau contestable.";
+            break;
+
         default:
             styleInstruction =
                 `Adapte la reformulation au style suivant : "${style}". ` +
@@ -98,6 +120,16 @@ function buildPedagogicalPrompt(content: string, style: RephraseStyle): {
 }
 
 /**
+ * Jetons de sortie accordés selon la longueur du texte (≈ 3 caractères par jeton en
+ * français ; marge ×2, ×3 pour « detailed » qui développe). Bornés à [1000, 16000].
+ */
+export function rephraseTokenBudget(content: string, style: RephraseStyle): number {
+    const inputTokens = Math.ceil(content.length / 3);
+    const factor = style === "detailed" || style === "example" ? 3 : 2;
+    return Math.min(16000, Math.max(1000, inputTokens * factor));
+}
+
+/**
  * Reformule le contenu d'une Notion via Mistral AI.
  *
  * @param content - Texte brut de la Notion (notion_content)
@@ -117,13 +149,16 @@ export async function rephraseNotion(
     try {
         console.log("[chatbot] RephraseNotion called with style:", options.style);
 
-        const { text } = await generateText({
+        const { text, finishReason } = await generateText({
             model: getModel('fast'), // Small is fast and sufficient for rephrasing
             system: system,
             prompt: user,
             temperature: 0.4,
-            maxOutputTokens: 1000,
+            maxOutputTokens: rephraseTokenBudget(content, options.style),
         });
+
+        // Texte coupé par la limite : on ne le propose pas, il remplacerait un texte complet
+        if (finishReason === "length") throw new RephraseTooLongError();
 
         const trimmedText = text.trim();
 
@@ -134,6 +169,7 @@ export async function rephraseNotion(
         return trimmedText;
 
     } catch (error: any) {
+        if (error instanceof RephraseTooLongError) throw error;
         console.error("[chatbot] Erreur lors de la reformulation de la Notion :", error);
         throw new Error(`Failed to rephrase notion content: ${error.message}`);
     }

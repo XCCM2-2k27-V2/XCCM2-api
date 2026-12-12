@@ -59,7 +59,8 @@
  *             properties:
  *               style:
  *                 type: string
- *                 description: Style de reformulation (ex. simple, formal, french)
+ *                 enum: [simple, formal, french, english, summary, detailed, correct, example]
+ *                 description: Action IA (english = traduire, correct = corriger, example = illustrer par un exemple)
  *                 example: simple
  *               previewOnly:
  *                 type: boolean
@@ -91,6 +92,8 @@
  *                     preview_only:
  *                       type: boolean
  *                       description: Indique si la reformulation a été seulement prévisualisée
+ *       422:
+ *         description: Texte trop long, la reformulation serait tronquée
  *       401:
  *         description: Non autorisé
  *         content:
@@ -121,7 +124,7 @@ import {
     validationErrorResponse,
 } from "@/utils/api-response";
 import { z, ZodError } from "zod";
-import { rephraseNotion } from "@/lib/chatbot";
+import { rephraseNotion, RephraseTooLongError } from "@/lib/chatbot";
 
 /**
  * Type des paramètres de route (Next.js 15+ avec App Router)
@@ -148,7 +151,7 @@ type RouteParams = {
  */
 const rephraseNotionSchema = z.object({
     // Styles fermés : un style libre servait de consigne arbitraire envoyée au modèle
-    style: z.enum(["simple", "formal", "french", "english", "summary", "detailed"], {
+    style: z.enum(["simple", "formal", "french", "english", "summary", "detailed", "correct", "example"], {
         message: "Style de reformulation inconnu",
     }),
     previewOnly: z
@@ -265,6 +268,10 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 errors[field].push(err.message);
             });
             return validationErrorResponse(errors);
+        }
+
+        if (error instanceof RephraseTooLongError) {
+            return errorResponse(error.message, undefined, 422);
         }
 
         console.error(
