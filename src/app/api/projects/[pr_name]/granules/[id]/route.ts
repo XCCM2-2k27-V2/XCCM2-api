@@ -27,6 +27,7 @@ import {
     isYdocBufferEmpty,
     hasSubstantialHtml,
 } from "@/lib/ydoc-seed";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 
 type RouteParams = {
     params: Promise<{ pr_name: string; id: string }>;
@@ -111,7 +112,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         switch (granule.type) {
             case 'part': {
                 const introBefore = granule.data.part_intro;
-                const newIntro = body.part_intro;
+                const newIntro = body.part_intro == null
+                    ? body.part_intro
+                    : sanitizeRichContent(body.part_intro);
                 const partData: Record<string, unknown> = {
                     ...(body.part_title && { part_title: body.part_title }),
                     ...(newIntro !== undefined && { part_intro: newIntro }),
@@ -133,7 +136,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
             case 'chapter': {
                 const introBefore = granule.data.chapter_intro;
-                const newIntro = body.chapter_intro;
+                const newIntro = body.chapter_intro == null
+                    ? body.chapter_intro
+                    : sanitizeRichContent(body.chapter_intro);
                 const chapterData: Record<string, unknown> = {
                     ...(body.chapter_title && { chapter_title: body.chapter_title }),
                     ...(newIntro !== undefined && { chapter_intro: newIntro }),
@@ -155,7 +160,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
             case 'paragraph': {
                 const introBefore = granule.data.para_intro;
-                const newIntro = body.para_intro;
+                const newIntro = body.para_intro == null
+                    ? body.para_intro
+                    : sanitizeRichContent(body.para_intro);
                 const paraData: Record<string, unknown> = {
                     ...(body.para_name && { para_name: body.para_name }),
                     ...(newIntro !== undefined && { para_intro: newIntro }),
@@ -178,7 +185,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
             case 'notion': {
                 // Capturer le contenu AVANT pour l'historique collaboratif
                 const contentBefore = granule.data.notion_content;
-                const newContent    = body.notion_content;
+                const newContent    = body.notion_content !== undefined
+                    ? sanitizeRichContent(body.notion_content)
+                    : undefined;
 
                 const notionUpdate: Record<string, unknown> = {
                     ...(body.notion_name && { notion_name: body.notion_name }),

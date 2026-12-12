@@ -46,6 +46,21 @@ describe("middleware — CORS preflight", () => {
     });
 });
 
+describe("middleware — contenu externe", () => {
+    it("applique une CSP frame-src restreinte aux fournisseurs admis", async () => {
+        const req = makeRequest("/api/health");
+        const res = await middleware(req);
+        const csp = res.headers.get("Content-Security-Policy") ?? "";
+
+        expect(csp).toContain("frame-src");
+        expect(csp).toContain("https://www.youtube-nocookie.com");
+        expect(csp).toContain("https://player.vimeo.com");
+        expect(csp).toContain("media-src");
+        expect(csp).toContain("object-src 'none'");
+        expect(csp).not.toContain("frame-src *");
+    });
+});
+
 describe("middleware — routes publiques", () => {
     it("laisse passer /api/auth/login sans token", async () => {
         const req = makeRequest("/api/auth/login", { method: "POST" });
@@ -101,7 +116,7 @@ describe("middleware — protection JWT", () => {
 
     it("laisse passer avec un token valide", async () => {
         extractTokenFromHeader.mockReturnValue("valid.token");
-        verifyToken.mockResolvedValue({ userId: "user-123", role: "user" });
+        verifyToken.mockResolvedValue({ userId: "user-123", role: "user", email: "user@example.com" });
 
         const req = makeRequest("/api/projects", { headers: { Authorization: "Bearer valid.token" } });
         const res = await middleware(req);
@@ -112,7 +127,7 @@ describe("middleware — protection JWT", () => {
 describe("middleware — headers de sécurité", () => {
     it("applique X-Frame-Options: DENY sur les réponses API", async () => {
         extractTokenFromHeader.mockReturnValue("valid.token");
-        verifyToken.mockResolvedValue({ userId: "user-1", role: "user" });
+        verifyToken.mockResolvedValue({ userId: "user-1", role: "user", email: "user@example.com" });
 
         const req = makeRequest("/api/projects", { headers: { Authorization: "Bearer valid.token" } });
         const res = await middleware(req);
@@ -121,7 +136,7 @@ describe("middleware — headers de sécurité", () => {
 
     it("applique X-Content-Type-Options: nosniff", async () => {
         extractTokenFromHeader.mockReturnValue("valid.token");
-        verifyToken.mockResolvedValue({ userId: "user-1", role: "user" });
+        verifyToken.mockResolvedValue({ userId: "user-1", role: "user", email: "user@example.com" });
 
         const req = makeRequest("/api/projects", { headers: { Authorization: "Bearer valid.token" } });
         const res = await middleware(req);

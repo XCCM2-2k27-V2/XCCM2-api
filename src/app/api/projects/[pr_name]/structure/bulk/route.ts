@@ -15,6 +15,7 @@ import {
   serverErrorResponse,
 } from '@/utils/api-response';
 import { htmlToYdocBuffer, isEmptyEditorHtml, isYdocBufferEmpty } from '@/lib/ydoc-seed';
+import { sanitizeRichContent } from '@/lib/sanitize-rich-content';
 
 type RouteParams = { params: Promise<{ pr_name: string }> };
 
@@ -105,12 +106,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
       if (!part) {
         partCount += 1;
-        const partYdoc = htmlToYdocBuffer(partData.intro);
+        const partIntro = partData.intro ? sanitizeRichContent(partData.intro) : partData.intro;
+        const partYdoc = htmlToYdocBuffer(partIntro);
         part = await prisma.part.create({
           data: {
             part_title: partData.title,
-            part_intro: partData.intro || null,
-            ...(partYdoc ? { part_ydoc: partYdoc } : {}),
+            part_intro: partIntro || null,
+            ...(partYdoc ? { part_ydoc: partYdoc as any } : {}),
             part_number: partCount,
             parent_pr: project.pr_id,
             owner_id: userId,
@@ -118,12 +120,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
         });
         stats.parts += 1;
       } else if (partData.intro && !hasText(part.part_intro)) {
-        const partYdoc = htmlToYdocBuffer(partData.intro);
+        const partIntro = sanitizeRichContent(partData.intro);
+        const partYdoc = htmlToYdocBuffer(partIntro);
         await prisma.part.update({
           where: { part_id: part.part_id },
           data: {
-            part_intro: partData.intro,
-            ...(partYdoc && isYdocBufferEmpty(part.part_ydoc as Buffer | null) ? { part_ydoc: partYdoc } : {}),
+            part_intro: partIntro,
+            ...(partYdoc && isYdocBufferEmpty(part.part_ydoc as Buffer | null) ? { part_ydoc: partYdoc as any } : {}),
           },
         });
         stats.updated += 1;
@@ -145,12 +148,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         if (!chapter) {
           chapterCount += 1;
-          const chapterYdoc = htmlToYdocBuffer(chapterData.intro);
+          const chapterIntro = chapterData.intro ? sanitizeRichContent(chapterData.intro) : chapterData.intro;
+          const chapterYdoc = htmlToYdocBuffer(chapterIntro);
           chapter = await prisma.chapter.create({
             data: {
               chapter_title: chapterData.title,
-              chapter_intro: chapterData.intro || null,
-              ...(chapterYdoc ? { chapter_ydoc: chapterYdoc } : {}),
+              chapter_intro: chapterIntro || null,
+              ...(chapterYdoc ? { chapter_ydoc: chapterYdoc as any } : {}),
               chapter_number: chapterCount,
               parent_part: part.part_id,
               owner_id: userId,
@@ -158,13 +162,14 @@ export async function POST(request: NextRequest, context: RouteParams) {
           });
           stats.chapters += 1;
         } else if (chapterData.intro && !hasText(chapter.chapter_intro)) {
-          const chapterYdoc = htmlToYdocBuffer(chapterData.intro);
+          const chapterIntro = sanitizeRichContent(chapterData.intro);
+          const chapterYdoc = htmlToYdocBuffer(chapterIntro);
           await prisma.chapter.update({
             where: { chapter_id: chapter.chapter_id },
             data: {
-              chapter_intro: chapterData.intro,
+              chapter_intro: chapterIntro,
               ...(chapterYdoc && isYdocBufferEmpty(chapter.chapter_ydoc as Buffer | null)
-                ? { chapter_ydoc: chapterYdoc }
+                ? { chapter_ydoc: chapterYdoc as any }
                 : {}),
             },
           });
@@ -185,12 +190,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
           if (!paragraph) {
             paraCount += 1;
-            const paraYdoc = htmlToYdocBuffer(paraData.intro);
+            const paraIntro = paraData.intro ? sanitizeRichContent(paraData.intro) : paraData.intro;
+            const paraYdoc = htmlToYdocBuffer(paraIntro);
             paragraph = await prisma.paragraph.create({
               data: {
                 para_name: paraData.title,
-                para_intro: paraData.intro || null,
-                ...(paraYdoc ? { para_ydoc: paraYdoc } : {}),
+                para_intro: paraIntro || null,
+                ...(paraYdoc ? { para_ydoc: paraYdoc as any } : {}),
                 para_number: paraCount,
                 parent_chapter: chapter.chapter_id,
                 owner_id: userId,
@@ -198,13 +204,14 @@ export async function POST(request: NextRequest, context: RouteParams) {
             });
             stats.paragraphs += 1;
           } else if (paraData.intro && !hasText(paragraph.para_intro)) {
-            const paraYdoc = htmlToYdocBuffer(paraData.intro);
+            const paraIntro = sanitizeRichContent(paraData.intro);
+            const paraYdoc = htmlToYdocBuffer(paraIntro);
             await prisma.paragraph.update({
               where: { para_id: paragraph.para_id },
               data: {
-                para_intro: paraData.intro,
+                para_intro: paraIntro,
                 ...(paraYdoc && isYdocBufferEmpty(paragraph.para_ydoc as Buffer | null)
-                  ? { para_ydoc: paraYdoc }
+                  ? { para_ydoc: paraYdoc as any }
                   : {}),
               },
             });
@@ -228,12 +235,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
             if (existingNotion) {
               if (notionData.content && isPlaceholderContent(existingNotion.notion_content)) {
                 // Toujours réécrire le ydoc : l'éditeur collab lit le CRDT, pas seulement le HTML
-                const notionYdoc = htmlToYdocBuffer(notionData.content);
+                const notionContent = sanitizeRichContent(notionData.content);
+                const notionYdoc = htmlToYdocBuffer(notionContent);
                 await prisma.notion.update({
                   where: { notion_id: existingNotion.notion_id },
                   data: {
-                    notion_content: notionData.content,
-                    ...(notionYdoc ? { notion_ydoc: notionYdoc } : {}),
+                    notion_content: notionContent,
+                    ...(notionYdoc ? { notion_ydoc: notionYdoc as any } : {}),
                   },
                 });
                 stats.updated += 1;
@@ -244,12 +252,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
             }
 
             notionCount += 1;
-            const notionYdoc = htmlToYdocBuffer(notionData.content);
+            const notionContent = notionData.content ? sanitizeRichContent(notionData.content) : notionData.content;
+            const notionYdoc = htmlToYdocBuffer(notionContent);
             await prisma.notion.create({
               data: {
                 notion_name: notionData.title,
-                notion_content: notionData.content,
-                ...(notionYdoc ? { notion_ydoc: notionYdoc } : {}),
+                notion_content: notionContent,
+                ...(notionYdoc ? { notion_ydoc: notionYdoc as any } : {}),
                 notion_number: notionCount,
                 parent_para: paragraph.para_id,
                 owner_id: userId,

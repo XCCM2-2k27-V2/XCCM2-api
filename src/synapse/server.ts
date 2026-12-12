@@ -9,6 +9,7 @@ import {
     isYDocEffectivelyEmpty,
     hasSubstantialHtml,
 } from '../lib/ydoc-seed.js';
+import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
 
 /**
  * Synapse Server - Hocuspocus implementation for real-time collaboration
@@ -158,7 +159,8 @@ const server = new Server({
         try {
             const ydocBinary = Buffer.from(Y.encodeStateAsUpdate(document));
             // Miroir HTML : même source que la Mind Map / auto-save REST
-            const html = ydocToHtml(document);
+            const htmlRaw = ydocToHtml(document);
+            const html = htmlRaw != null ? sanitizeRichContent(htmlRaw) : null;
             const ydocEmpty = isYDocEffectivelyEmpty(document);
 
             if (documentName.startsWith('notion-')) {

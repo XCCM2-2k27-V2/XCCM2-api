@@ -40,6 +40,7 @@ export interface PartForExport {
 export interface ChapterForExport {
     chapter_number: number;
     chapter_title: string;
+    chapter_intro?: string | null;
     paragraphs: ParagraphForExport[];
 }
 
@@ -49,6 +50,7 @@ export interface ChapterForExport {
 export interface ParagraphForExport {
     para_number: number;
     para_name: string;
+    para_intro?: string | null;
     notions: NotionForExport[];
 }
 
@@ -105,11 +107,13 @@ export type PrismaProjectWithRelations = {
             chapter_id: string;
             chapter_number: number;
             chapter_title: string;
+            chapter_intro: string | null;
             parent_part: string;
             paragraphs: Array<{
                 para_id: string;
                 para_number: number;
                 para_name: string;
+                para_intro: string | null;
                 parent_chapter: string;
                 notions: Array<{
                     notion_id: string;

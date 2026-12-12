@@ -200,6 +200,7 @@ import {
 } from "@/utils/api-response";
 import { ZodError } from "zod";
 import { renumberNotionsAfterDelete, renumberNotionsAfterUpdate } from "@/utils/granule-helpers";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 
 type RouteParams = {
     params: Promise<{
@@ -510,7 +511,7 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     notion_number: validatedData.notion_number,
                 }),
                 ...(validatedData.notion_content && {
-                    notion_content: validatedData.notion_content,
+                    notion_content: sanitizeRichContent(validatedData.notion_content),
                 }),
             },
         });

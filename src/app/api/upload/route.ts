@@ -6,7 +6,8 @@
  *       - Upload
  *     summary: Uploader un fichier vers MinIO
  *     description: |
- *       Upload d'un fichier (PDF, JPEG, PNG, WEBP). Valide le MIME type, les magic bytes et la taille (max 10 Mo).
+ *       Upload d'un fichier : PDF/images (max 10 Mo), audio (max 25 Mo), vidéo (max 100 Mo).
+ *       Valide le MIME type, les magic bytes et la taille.
  *       Rate-limitée à 20 uploads/heure par utilisateur.
  *     security:
  *       - bearerAuth: []
@@ -40,19 +41,56 @@ import { successResponse, errorResponse, serverErrorResponse } from "@/utils/api
 import { rateLimit } from "@/lib/rateLimit";
 import { uploadObject, UPLOADS_BUCKET } from "@/lib/object-storage";
 
-const MAGIC_BYTES: Record<string, number[][]> = {
-    "image/jpeg": [[0xFF, 0xD8, 0xFF]],
-    "image/png": [[0x89, 0x50, 0x4E, 0x47]],
-    "image/webp": [[0x52, 0x49, 0x46, 0x46]],
-    "application/pdf": [[0x25, 0x50, 0x44, 0x46]],
+type MagicSignature = { offset: number; bytes: number[] };
+
+const MAGIC_BYTES: Record<string, MagicSignature[]> = {
+    "image/jpeg": [{ offset: 0, bytes: [0xFF, 0xD8, 0xFF] }],
+    "image/png": [{ offset: 0, bytes: [0x89, 0x50, 0x4E, 0x47] }],
+    "image/webp": [{ offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] }],
+    "application/pdf": [{ offset: 0, bytes: [0x25, 0x50, 0x44, 0x46] }],
+
+    // Vidéo
+    "video/mp4": [{ offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }],
+    "video/quicktime": [{ offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }],
+    "video/webm": [{ offset: 0, bytes: [0x1A, 0x45, 0xDF, 0xA3] }],
+    "video/ogg": [{ offset: 0, bytes: [0x4F, 0x67, 0x67, 0x53] }],
+
+    // Audio
+    "audio/mpeg": [
+        { offset: 0, bytes: [0x49, 0x44, 0x33] }, // ID3
+        { offset: 0, bytes: [0xFF, 0xFB] },
+        { offset: 0, bytes: [0xFF, 0xF3] },
+        { offset: 0, bytes: [0xFF, 0xF2] },
+    ],
+    "audio/mp3": [
+        { offset: 0, bytes: [0x49, 0x44, 0x33] },
+        { offset: 0, bytes: [0xFF, 0xFB] },
+    ],
+    "audio/wav": [{ offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] }],
+    "audio/x-wav": [{ offset: 0, bytes: [0x52, 0x49, 0x46, 0x46] }],
+    "audio/ogg": [{ offset: 0, bytes: [0x4F, 0x67, 0x67, 0x53] }],
+    "audio/webm": [{ offset: 0, bytes: [0x1A, 0x45, 0xDF, 0xA3] }],
+    "audio/mp4": [{ offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }],
+    "audio/m4a": [{ offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }],
+    "audio/x-m4a": [{ offset: 4, bytes: [0x66, 0x74, 0x79, 0x70] }],
 };
 
 function validateMagicBytes(buffer: Buffer, mimeType: string): boolean {
     const signatures = MAGIC_BYTES[mimeType];
     if (!signatures) return false;
     return signatures.some((sig) =>
-        sig.every((byte, i) => buffer[i] === byte)
+        sig.bytes.every((byte, i) => buffer[sig.offset + i] === byte)
     );
+}
+
+const IMAGE_MAX_SIZE = 10 * 1024 * 1024;
+const AUDIO_MAX_SIZE = 25 * 1024 * 1024;
+const VIDEO_MAX_SIZE = 100 * 1024 * 1024;
+
+function getMaxSize(mimeType: string): number {
+    if (mimeType.startsWith("video/")) return VIDEO_MAX_SIZE;
+    if (mimeType.startsWith("audio/")) return AUDIO_MAX_SIZE;
+    return IMAGE_MAX_SIZE;
 }
 
 function sanitizeFilename(name: string): string {
@@ -74,15 +112,18 @@ export async function POST(request: NextRequest) {
 
         if (!file) return errorResponse("Aucun fichier fourni");
 
-        const allowedTypes = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
-        const maxSize = 10 * 1024 * 1024;
+        const allowedTypes = Object.keys(MAGIC_BYTES);
 
         if (!allowedTypes.includes(file.type)) {
-            return errorResponse("Format non supporté. Formats acceptés : PDF, JPEG, PNG, WEBP");
+            return errorResponse(
+                "Format non supporté. Formats acceptés : PDF, JPEG, PNG, WEBP, MP4, MOV, WebM, Ogg, MP3, WAV, M4A."
+            );
         }
 
+        const maxSize = getMaxSize(file.type);
         if (file.size > maxSize) {
-            return errorResponse("Le fichier dépasse la taille maximale autorisée (10 Mo)");
+            const limitMb = Math.round(maxSize / (1024 * 1024));
+            return errorResponse(`Le fichier dépasse la taille maximale autorisée (${limitMb} Mo)`);
         }
 
         const arrayBuffer = await file.arrayBuffer();
@@ -93,7 +134,9 @@ export async function POST(request: NextRequest) {
         }
 
         const ext = file.name.includes(".") ? file.name.split(".").pop() : file.type.split("/")[1];
-        const objectKey = `assignments/${userId}/${randomUUID()}-${sanitizeFilename(file.name || `file.${ext}`)}`;
+        const isMedia = file.type.startsWith("video/") || file.type.startsWith("audio/");
+        const folder = isMedia ? "media" : "assignments";
+        const objectKey = `${folder}/${userId}/${randomUUID()}-${sanitizeFilename(file.name || `file.${ext}`)}`;
 
         const uploaded = await uploadObject(UPLOADS_BUCKET, objectKey, buffer, file.type);
 

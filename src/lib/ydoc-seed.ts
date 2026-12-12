@@ -1,5 +1,29 @@
 import { TiptapTransformer } from '@hocuspocus/transformer';
+import { generateHTML, generateJSON } from '@tiptap/html/server';
 import * as Y from 'yjs';
+import { getCachedServerExtensions } from './tiptap-schema';
+
+/** Convertit du HTML en JSON ProseMirror avec le schéma serveur complet. */
+export function htmlToTiptapJSON(html: string | null | undefined): Record<string, any> | null {
+  if (html == null) return null;
+  try {
+    return generateJSON(html.length > 0 ? html : '<p></p>', getCachedServerExtensions());
+  } catch (error) {
+    console.warn('[ydoc-seed] htmlToTiptapJSON failed:', error);
+    return null;
+  }
+}
+
+/** Sérialise un JSON ProseMirror en HTML avec le schéma serveur complet. */
+export function tiptapJSONToHtml(json: Record<string, any> | null | undefined): string | null {
+  if (!json) return null;
+  try {
+    return generateHTML(json, getCachedServerExtensions());
+  } catch (error) {
+    console.warn('[ydoc-seed] tiptapJSONToHtml failed:', error);
+    return null;
+  }
+}
 
 export function hasSubstantialHtml(html: string | null | undefined): boolean {
   if (!html) return false;
@@ -58,11 +82,11 @@ function textLength(html: string | null | undefined): number {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().length;
 }
 
-/** HTML extrait d'un Y.Doc (texte de base ; les NodeViews custom peuvent être simplifiés). */
+/** HTML extrait d'un Y.Doc (avec le schéma serveur complet). */
 export function ydocToHtml(doc: Y.Doc): string | null {
   try {
-    const html = TiptapTransformer.fromYdoc(doc, 'prosemirror');
-    return typeof html === 'string' ? html : null;
+    const json = TiptapTransformer.fromYdoc(doc, 'prosemirror');
+    return tiptapJSONToHtml(json);
   } catch (error) {
     console.warn('[ydoc-seed] ydocToHtml failed:', error);
     return null;
@@ -80,7 +104,9 @@ export function isYDocEffectivelyEmpty(doc: Y.Doc): boolean {
 export function htmlToYdocBuffer(html: string | null | undefined): Buffer | null {
   if (html == null) return null;
   try {
-    const ydoc = TiptapTransformer.toYdoc(html.length > 0 ? html : '<p></p>', 'prosemirror');
+    const json = htmlToTiptapJSON(html.length > 0 ? html : '<p></p>');
+    if (!json) return null;
+    const ydoc = TiptapTransformer.toYdoc(json, 'prosemirror', getCachedServerExtensions());
     return Buffer.from(Y.encodeStateAsUpdate(ydoc));
   } catch (error) {
     console.warn('[ydoc-seed] htmlToYdocBuffer failed:', error);
@@ -132,7 +158,10 @@ export function loadYdocFromGranule(
 function seedFromHtml(html: string | null | undefined): Y.Doc {
   if (html != null && html.length > 0) {
     try {
-      return TiptapTransformer.toYdoc(html, 'prosemirror');
+      const json = htmlToTiptapJSON(html);
+      if (json) {
+        return TiptapTransformer.toYdoc(json, 'prosemirror', getCachedServerExtensions());
+      }
     } catch (error) {
       console.warn('[ydoc-seed] seedFromHtml failed:', error);
     }

@@ -16,7 +16,24 @@ import {
     ExternalHyperlink,
 } from "docx";
 import type { ProjectForExport } from "@/types/document.types";
-import { parseMarkdownToSegments, htmlToPlainText } from "./markdown-parser";
+import { imageTypeFrom, htmlToDocxBlocks } from "./html-to-docx";
+
+/**
+ * Convertit une introduction (HTML riche ou texte brut) en blocs DOCX.
+ */
+async function introBlocks(value: string | null | undefined): Promise<any[]> {
+    if (!value) return [];
+    if (/<[a-z][\s\S]*>/i.test(value)) {
+        return htmlToDocxBlocks(value);
+    }
+    return [
+        new Paragraph({
+            children: [new TextRun({ text: value, italics: true })],
+            spacing: { after: 300 },
+            alignment: AlignmentType.JUSTIFIED,
+        }),
+    ];
+}
 
 /**
  * Génère un document DOCX à partir d'un projet
@@ -32,12 +49,14 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
             const response = await fetch(project.cover_image);
             if (response.ok) {
                 const imageBuffer = Buffer.from(await response.arrayBuffer());
+                const type = imageTypeFrom(response.headers.get('content-type') || '', project.cover_image);
 
                 coverPage.push(
                     new Paragraph({
                         children: [
                             new ImageRun({
                                 data: imageBuffer,
+                                type: type || 'png',
                                 transformation: {
                                     width: 400,
                                     height: 300,
@@ -85,9 +104,10 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
     });
 
     // ===== CONTENU =====
-    const content: Paragraph[] = [];
+    const content: any[] = [];
 
-    project.parts.forEach((part, partIndex) => {
+    for (let partIndex = 0; partIndex < project.parts.length; partIndex += 1) {
+        const part = project.parts[partIndex];
         // SAUT DE PAGE AVANT CHAQUE PARTIE (sauf la première)
         if (partIndex > 0) {
             content.push(
@@ -112,23 +132,11 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
         );
 
         // Introduction de la partie
-        if (part.part_intro) {
-            content.push(
-                new Paragraph({
-                    children: [
-                        new TextRun({
-                            text: part.part_intro,
-                            italics: true, // L'italique se met ici
-                        }),
-                    ],
-                    spacing: { after: 300 },
-                    alignment: AlignmentType.JUSTIFIED,
-                })
-            );
-        }
+        content.push(...(await introBlocks(part.part_intro)));
 
         // Chapitres
-        part.chapters.forEach((chapter, chapterIndex) => {
+        for (let chapterIndex = 0; chapterIndex < part.chapters.length; chapterIndex += 1) {
+            const chapter = part.chapters[chapterIndex];
             // SAUT DE PAGE AVANT CHAQUE CHAPITRE (sauf le premier de la partie)
             if (chapterIndex > 0) {
                 content.push(
@@ -152,8 +160,11 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
                 })
             );
 
+            // Introduction du chapitre
+            content.push(...(await introBlocks(chapter.chapter_intro)));
+
             // Paragraphes
-            chapter.paragraphs.forEach((paragraph) => {
+            for (const paragraph of chapter.paragraphs) {
                 // Titre du paragraphe
                 content.push(
                     new Paragraph({
@@ -168,8 +179,11 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
                     })
                 );
 
+                // Introduction du paragraphe
+                content.push(...(await introBlocks(paragraph.para_intro)));
+
                 // Notions
-                paragraph.notions.forEach((notion) => {
+                for (const notion of paragraph.notions) {
                     // Nom de la notion (si présent)
                     if (notion.notion_name) {
                         content.push(
@@ -188,27 +202,12 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
                         );
                     }
 
-                    // Contenu de la notion
-                    const plainText = htmlToPlainText(notion.notion_content || '');
-                    const lines = plainText.split('\n');
-                    const children = lines.map((line, index) =>
-                        new TextRun({
-                            text: line,
-                            break: index > 0 ? 1 : 0
-                        })
-                    );
-
-                    content.push(
-                        new Paragraph({
-                            children,
-                            spacing: { after: 200 },
-                            alignment: AlignmentType.JUSTIFIED,
-                        })
-                    );
-                });
-            });
-        });
-    });
+                    // Contenu de la notion (HTML riche → blocs DOCX)
+                    content.push(...(await htmlToDocxBlocks(notion.notion_content || '')));
+                }
+            }
+        }
+    }
 
     // ===== CRÉATION DU DOCUMENT =====
     const doc = new Document({

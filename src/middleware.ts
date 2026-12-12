@@ -22,10 +22,39 @@ const CACHEABLE_PUBLIC_ROUTES: string[] = [
 ];
 
 /**
+ * Fournisseurs de contenus externes autorisés par défaut (surchargeable via
+ * ALLOWED_EMBED_ORIGINS). Toute autre origine est refusée par la CSP.
+ */
+const DEFAULT_ALLOWED_EMBED_ORIGINS = [
+    "https://www.youtube-nocookie.com",
+    "https://www.youtube.com",
+    "https://player.vimeo.com",
+    "https://www.dailymotion.com",
+    "https://geo.dailymotion.com",
+    "https://www.loom.com",
+    "https://docs.google.com",
+];
+
+/** Miniatures utilisées par les exports PDF/DOCX. */
+const PROVIDER_IMAGE_ORIGINS = [
+    "https://i.ytimg.com",
+    "https://i.vimeocdn.com",
+    "https://s1.dmcdn.net",
+    "https://cdn.loom.com",
+    "https://lh3.googleusercontent.com",
+];
+
+function splitOrigins(raw: string | undefined, fallback: string[] = []): string[] {
+    if (!raw) return fallback;
+    const values = raw.split(",").map((value) => value.trim()).filter(Boolean);
+    return values.length > 0 ? values : fallback;
+}
+
+/**
  * Construit la CSP à partir des variables d'environnement (MinIO, Ably, origines app).
  */
 function buildContentSecurityPolicy(isSwagger = false): string {
-    const imgSrc = ["'self'", "data:", "blob:"];
+    const imgSrc = ["'self'", "data:", "blob:", ...PROVIDER_IMAGE_ORIGINS];
     if (process.env.MINIO_PUBLIC_URL) {
         imgSrc.push(process.env.MINIO_PUBLIC_URL);
     }
@@ -38,6 +67,22 @@ function buildContentSecurityPolicy(isSwagger = false): string {
         }
     }
     imgSrc.push("https://*.supabase.co");
+
+    // Cadres de contenus externes : liste blanche stricte.
+    const frameSrc = ["'self'", ...splitOrigins(process.env.ALLOWED_EMBED_ORIGINS, DEFAULT_ALLOWED_EMBED_ORIGINS)];
+
+    // Médias : nos stockages + fichiers locaux/blob.
+    const mediaSrc = ["'self'", "blob:", "data:"];
+    mediaSrc.push(...splitOrigins(process.env.ALLOWED_MEDIA_ORIGINS));
+    if (process.env.MINIO_PUBLIC_URL) mediaSrc.push(process.env.MINIO_PUBLIC_URL);
+    if (process.env.SUPABASE_URL) {
+        try {
+            mediaSrc.push(new URL(process.env.SUPABASE_URL).origin);
+        } catch {
+            /* ignore URL invalide */
+        }
+    }
+    mediaSrc.push("https://*.supabase.co");
 
     const connectSrc = new Set<string>(["'self'", "https://*.ably.io", "wss://*.ably.io"]);
     const allowedOrigins = process.env.ALLOWED_ORIGINS?.split(",").map((o) => o.trim()).filter(Boolean) ?? [];
@@ -61,6 +106,9 @@ function buildContentSecurityPolicy(isSwagger = false): string {
             : "script-src 'self' 'unsafe-inline'",
         "style-src 'self' 'unsafe-inline'",
         `img-src ${imgSrc.join(" ")}`,
+        `media-src ${mediaSrc.join(" ")}`,
+        `frame-src ${frameSrc.join(" ")}`,
+        "object-src 'none'",
         "font-src 'self' data:",
         `connect-src ${[...connectSrc].join(" ")}`,
         "frame-ancestors 'none'",

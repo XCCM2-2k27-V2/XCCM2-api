@@ -88,9 +88,11 @@ export async function getProjectForExport(
             chapters: part.chapters.map((chapter) => ({
                 chapter_number: chapter.chapter_number,
                 chapter_title: chapter.chapter_title,
+                chapter_intro: chapter.chapter_intro,
                 paragraphs: chapter.paragraphs.map((paragraph) => ({
                     para_number: paragraph.para_number,
                     para_name: paragraph.para_name,
+                    para_intro: paragraph.para_intro,
                     notions: paragraph.notions.map((notion) => ({
                         notion_number: notion.notion_number,
                         notion_name: notion.notion_name,
