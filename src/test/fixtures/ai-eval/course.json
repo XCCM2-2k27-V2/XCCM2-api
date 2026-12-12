@@ -1,0 +1,76 @@
+[
+  {
+    "part_title": "Structures de données",
+    "chapters": [
+      {
+        "chapter_title": "Structures linéaires",
+        "paragraphs": [
+          {
+            "para_name": "Piles et files",
+            "notions": [
+              { "notion_name": "Pile", "notion_content": "<p>Une pile est une structure LIFO : le dernier élément empilé est le premier dépilé. Les opérations sont empiler (push), dépiler (pop) et sommet. On l'utilise pour l'annulation dans un éditeur, l'évaluation d'expressions et la pile d'appels des fonctions.</p>" },
+              { "notion_name": "File", "notion_content": "<p>Une file est une structure FIFO : le premier élément enfilé est le premier défilé. Opérations : enfiler, défiler, tête. Elle sert aux files d'attente d'impression et au parcours en largeur.</p>" }
+            ]
+          },
+          {
+            "para_name": "Listes",
+            "notions": [
+              { "notion_name": "Liste chaînée", "notion_content": "<p>Une liste chaînée est une suite de maillons ; chaque maillon contient une valeur et un pointeur vers le maillon suivant. L'insertion en tête coûte O(1), l'accès au i-ème élément coûte O(n). Une liste doublement chaînée garde aussi un pointeur vers le précédent.</p>" },
+              { "notion_name": "Tableau dynamique", "notion_content": "<p>Un tableau dynamique stocke ses éléments de façon contiguë en mémoire et double sa capacité quand il est plein. L'accès par indice est en O(1) ; l'ajout en fin est en O(1) amorti.</p>" }
+            ]
+          }
+        ]
+      },
+      {
+        "chapter_title": "Structures non linéaires",
+        "paragraphs": [
+          {
+            "para_name": "Arbres",
+            "notions": [
+              { "notion_name": "Arbre binaire de recherche", "notion_content": "<p>Dans un arbre binaire de recherche, chaque nœud a au plus deux fils ; les clés du sous-arbre gauche sont inférieures à la racine et celles du sous-arbre droit supérieures. La recherche, l'insertion et la suppression coûtent O(h), où h est la hauteur. Un arbre équilibré (AVL) garde h en O(log n).</p>" },
+              { "notion_name": "Tas", "notion_content": "<p>Un tas binaire est un arbre presque complet où chaque parent est plus petit que ses enfants (tas min). Il implémente une file de priorité : extraction du minimum en O(log n).</p>" }
+            ]
+          },
+          {
+            "para_name": "Graphes",
+            "notions": [
+              { "notion_name": "Graphe", "notion_content": "<p>Un graphe est un ensemble de sommets reliés par des arêtes, orientées ou non. On le représente par une matrice d'adjacence ou par des listes d'adjacence. Le parcours en profondeur utilise une pile, le parcours en largeur une file.</p>" },
+              { "notion_name": "Plus court chemin", "notion_content": "<p>L'algorithme de Dijkstra calcule les plus courts chemins depuis une source dans un graphe à poids positifs. Avec un tas, il s'exécute en O((n + m) log n).</p>" }
+            ]
+          },
+          {
+            "para_name": "Hachage",
+            "notions": [
+              { "notion_name": "Table de hachage", "notion_content": "<p>Une table de hachage associe des clés à des valeurs grâce à une fonction de hachage qui calcule l'indice d'une case. Les collisions se gèrent par chaînage ou par adressage ouvert. Les opérations sont en O(1) en moyenne.</p>" }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "part_title": "Algorithmes",
+    "chapters": [
+      {
+        "chapter_title": "Tris et complexité",
+        "paragraphs": [
+          {
+            "para_name": "Complexité",
+            "notions": [
+              { "notion_name": "Complexité asymptotique", "notion_content": "<p>La complexité mesure le nombre d'opérations d'un algorithme en fonction de la taille n de l'entrée. La notation grand O donne une borne supérieure : O(1) constante, O(log n) logarithmique, O(n) linéaire, O(n log n), O(n²) quadratique.</p>" },
+              { "notion_name": "Récursivité", "notion_content": "<p>Une fonction récursive s'appelle elle-même sur un problème plus petit. Elle doit avoir un cas de base qui arrête les appels. Exemple : factorielle(n) = n × factorielle(n − 1), avec factorielle(0) = 1.</p>" }
+            ]
+          },
+          {
+            "para_name": "Algorithmes de tri",
+            "notions": [
+              { "notion_name": "Tri par insertion", "notion_content": "<p>Le tri par insertion insère chaque élément à sa place dans la partie déjà triée. Il coûte O(n²) dans le pire cas mais O(n) sur un tableau presque trié.</p>" },
+              { "notion_name": "Tri fusion", "notion_content": "<p>Le tri fusion découpe le tableau en deux moitiés, les trie récursivement puis fusionne les deux moitiés triées. Il est en O(n log n) dans tous les cas et il est stable.</p>" },
+              { "notion_name": "Tri rapide", "notion_content": "<p>Le tri rapide (quicksort) choisit un pivot, partitionne les éléments plus petits et plus grands, puis trie chaque partie. Il est en O(n log n) en moyenne et O(n²) dans le pire cas.</p>" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

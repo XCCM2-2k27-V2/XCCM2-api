@@ -291,6 +291,19 @@ describe("indexProjectSafe", () => {
     });
 });
 
+describe("recherche en début de mot", () => {
+    const row = (text: string) => ({ notion_name: "N", para_name: "P", text, text_norm: text });
+
+    it("trouve un mot-clé au début d'un mot, pluriel compris", () => {
+        expect(rankPassages([row("les piles et files")], ["pile"])).toHaveLength(1);
+    });
+
+    it("ne trouve pas un mot-clé au milieu d'un mot (coupe / découpe, cher / recherche)", () => {
+        expect(rankPassages([row("le tri decoupe le tableau")], ["coupe"])).toEqual([]);
+        expect(rankPassages([row("arbre binaire de recherche")], ["cher"])).toEqual([]);
+    });
+});
+
 describe("recherche dans les noms", () => {
     it("« Qu'est-ce qu'une pile ? » trouve la notion « Pile » même si le texte ne dit pas « pile »", () => {
         const rows = [

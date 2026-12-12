@@ -138,6 +138,7 @@ const STOP_WORDS = new Set([
   'resume', 'resumer', 'resumez', 'detail', 'details', 'detaille', 'detailler', 'developpe',
   'explication', 'explications', 'expliques', 'expliquez', 'signifie',
   'aide', 'aider', 'aidez', 'besoin', 'question', 'questions', 'reponse', 'repondre',
+  'mes', 'tes', 'mon', 'ton', 'nos', 'vos', 'notre', 'votre', 'leurs',
   'entre', 'quoi', 'sert', 'servir', 'utilise', 'utiliser', 'definition', 'definir',
 ]);
 
@@ -168,15 +169,25 @@ export async function searchPassages(
   return rankPassages(rows, words, k);
 }
 
-/** Score = part des mots-clés présents dans le passage (noms compris). */
+/**
+ * Un mot-clé doit commencer un mot du passage (« pile » trouve « piles », mais « coupe »
+ * ne trouve pas « découpe » ni « cher » « recherche »). La base ne filtre que par
+ * sous-chaîne : ce test affine le résultat.
+ */
+function wordStartMatcher(word: string): RegExp {
+  return new RegExp(`(^|[^a-z0-9])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+}
+
+/** Score = part des mots-clés présents en début de mot dans le passage (noms compris). */
 export function rankPassages(rows: PassageRow[], words: string[], k = 4): FoundPassage[] {
   if (words.length === 0) return [];
+  const matchers = words.map(wordStartMatcher);
   return rows
     .map((r) => ({
       notionName: r.notion_name,
       paraName: r.para_name,
       text: r.text,
-      score: words.filter((w) => r.text_norm.includes(w)).length / words.length,
+      score: matchers.filter((m) => m.test(r.text_norm)).length / words.length,
     }))
     .filter((p) => p.score >= MIN_SCORE)
     .sort((a, b) => b.score - a.score)
