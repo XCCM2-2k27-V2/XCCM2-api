@@ -171,6 +171,7 @@ import { updateParagraphSchema } from "@/utils/validation";
 import { renumberParagraphsAfterDelete, renumberParagraphsAfterUpdate } from "@/utils/granule-helpers";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
+import { indexParagraphSafe } from "@/lib/ai/retrieval";
 import {
     successResponse,
     errorResponse,
@@ -459,6 +460,8 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                 }),
             },
         });
+        // 🔎 Le nom du paragraphe est stocké dans l'index (cité comme source)
+        if (validatedData.para_name) await indexParagraphSafe(existingParagraph.para_id);
         // 📡 Broadcast temps réel
         await realtimeService.broadcastStructureChange(
             pr_name,

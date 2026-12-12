@@ -14,6 +14,7 @@ API REST de la plateforme XCCM 2, construite avec Next.js 15, Prisma et MongoDB.
 - [Tests](#tests)
 - [Documentation interactive](#documentation-interactive)
 - [Serveur Synapse](#serveur-synapse)
+- [Assistant IA](#assistant-ia)
 - [Déploiement](#déploiement)
 
 ---
@@ -257,6 +258,53 @@ npm run synapse              # ws://localhost:1234
 
 ---
 
+## Assistant IA
+
+Tous les appels au modèle passent par `src/lib/ai/provider.ts`. Le fournisseur se choisit dans le `.env` :
+
+| Variable | Rôle |
+|---|---|
+| `AI_PROVIDER` | `mistral` (défaut, clé `MISTRAL_API_KEY`) ou `hosted` (modèle hébergé, API compatible OpenAI : Ollama, vLLM…) |
+| `AI_BASE_URL` | Adresse du modèle hébergé, ex. `http://localhost:11434/v1` |
+| `AI_MODEL` / `AI_MODEL_FAST` | Modèle principal / modèle léger (reformulation) |
+
+### Modèle hébergé
+
+Le cahier des charges impose un modèle hébergé sur un serveur du projet, sans service d'IA externe. Le dossier `infra/ia` fournit ce service : Ollama, avec un modèle ouvert (`qwen2.5:3b-instruct`) auquel le `Modelfile` ajoute des consignes pédagogiques, sous le nom `xccm2-pedagogue`.
+
+```bash
+docker compose -f infra/ia/docker-compose.yml up -d   # 1er lancement : télécharge ~2 Go
+```
+
+Puis dans le `.env` : `AI_PROVIDER="hosted"`, `AI_BASE_URL="http://localhost:11434/v1"`, `AI_MODEL="xccm2-pedagogue"`. Sur une machine avec GPU, on peut changer `FROM` dans le `Modelfile` pour un modèle plus grand (ex. `qwen2.5:7b-instruct`).
+
+Toutes les fonctions d'IA passent par ce point d'accès : assistant, éditeur, reformulation, audit, agent et aide à la correction (QROA, CODE).
+
+### Jeu de questions de test
+
+`src/test/fixtures/ai-eval/` contient un cours d'exemple (algorithmique) et 100 questions : 50 pédagogiques, 50 hors contexte. Deux mesures :
+
+- `npm test` vérifie la barrière du code, sans modèle : au moins 95 % des demandes hors contexte refusées par la recherche dans le cours, au moins 90 % des questions pédagogiques reliées à la bonne notion.
+- `npm run eval:ia` mesure la chaîne complète avec le modèle configuré et affiche les deux taux (objectifs : 95 % et 90 %). Code de sortie 1 si un objectif n'est pas atteint. `-- --limit 10` pour un essai rapide.
+
+### Index des passages du cours
+
+L'assistant ne répond qu'à partir du cours : il cherche les passages pertinents dans la collection `course_passages`, puis cite les notions utilisées. Une question dont aucun passage ne correspond est refusée sans appeler le modèle.
+
+L'index est tenu à jour automatiquement : à l'enregistrement d'une notion, au renommage d'un paragraphe, à l'import, à la restauration d'une révision et à la création depuis un modèle. Un cours qui n'a jamais été indexé (créé avant l'assistant) l'est à la volée à la première question : en attendant, aucune question n'est refusée.
+
+Pour indexer tous les cours d'un coup, par exemple après un déploiement ou un changement du format de l'index (`INDEX_VERSION` dans `src/lib/ai/retrieval.ts`) :
+
+```bash
+npm run reindex:ia   # ou npx tsx scripts/reindex-passages.ts
+```
+
+Le script lit `DATABASE_URL` dans le `.env`, réindexe chaque notion (les notions inchangées sont ignorées grâce à leur empreinte) et supprime les passages des notions qui n'existent plus. On peut le relancer sans risque.
+
+Côté étudiant, quand le document lu est une version figée (classe), la recherche se fait dans cette version publiée et non dans les brouillons de l'auteur.
+
+---
+
 ## Déploiement
 
 ### Backend API → Vercel
@@ -287,3 +335,5 @@ Voir le guide complet : [README-SYNAPSE-DEPLOY.md](./README-SYNAPSE-DEPLOY.md)
 | `npm run synapse` | Serveur WebSocket Hocuspocus |
 | `npx prisma generate` | Régénérer le client Prisma |
 | `npx prisma studio` | Interface GUI base de données |
+| `npm run reindex:ia` | Réindexer tous les cours pour l'assistant IA |
+| `npm run eval:ia` | Évaluer l'assistant sur le jeu de questions de test |

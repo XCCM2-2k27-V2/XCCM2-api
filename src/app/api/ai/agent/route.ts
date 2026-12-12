@@ -2,7 +2,7 @@
  * Agent IA — construction autonome de cours et d'exercices
  */
 import { generateText } from 'ai';
-import { mistral } from '@ai-sdk/mistral';
+import { getModel, isAiConfigured } from '@/lib/ai/provider';
 import {
   AGENT_PERFORMANCE_SUFFIX,
   AGENT_SYSTEM_PROMPT,
@@ -40,7 +40,7 @@ async function runAgentGeneration(
   const maxSteps = options.maxSteps ?? 2;
 
   return generateText({
-    model: mistral('mistral-medium-latest'),
+    model: getModel(),
     system: AGENT_SYSTEM_PROMPT + AGENT_PERFORMANCE_SUFFIX + buildContextBlock(context),
     messages,
     tools: getEditorTools(),
@@ -88,7 +88,7 @@ export async function POST(req: Request) {
   try {
     const { messages, context } = await req.json();
 
-    if (!process.env.MISTRAL_API_KEY) {
+    if (!isAiConfigured()) {
       return Response.json({ error: 'MISTRAL_API_KEY manquante' }, { status: 400 });
     }
 

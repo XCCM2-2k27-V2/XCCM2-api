@@ -15,6 +15,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { indexNotionSafe, indexParagraphSafe } from "@/lib/ai/retrieval";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
 import {
@@ -307,6 +308,8 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     where: { para_id: id },
                     data: paraData,
                 });
+                // 🔎 Le nom du paragraphe est stocké dans l'index (cité comme source)
+                if (body.para_name) await indexParagraphSafe(id);
                 break;
             }
 
@@ -334,6 +337,8 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     where: { notion_id: id },
                     data: notionUpdate,
                 });
+                // 🔎 Réindexer (ne fait rien si le contenu et le nom n'ont pas changé)
+                await indexNotionSafe(id);
 
                 if (newContent !== undefined) {
                     // Le contenu est enregistré : un échec ici ne doit pas faire échouer la sauvegarde

@@ -5,6 +5,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { indexNotionSafe } from "@/lib/ai/retrieval";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
 import {
@@ -254,6 +255,8 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     notion_number: targetNumber,
                 },
             });
+            // 🔎 Le paragraphe parent a changé : son nom doit suivre dans l'index
+            await indexNotionSafe(itemId);
 
             // 📡 Broadcast temps réel
             await realtimeService.broadcastStructureChange(

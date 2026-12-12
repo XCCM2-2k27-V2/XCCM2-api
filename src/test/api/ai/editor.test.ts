@@ -13,6 +13,20 @@ vi.mock("ai", async (importOriginal) => {
 vi.mock("@ai-sdk/mistral", () => ({
     mistral: vi.fn(() => "mistral-mock-model"),
 }));
+const mockLookupCourse = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/prisma", () => ({ default: {} }));
+vi.mock("@/lib/ai/course-access", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("@/lib/ai/course-access")>();
+    return { ...actual, lookupCourse: mockLookupCourse };
+});
+
+const AUTHOR_LOOKUP = {
+    scope: { projectId: "p1", mode: "author" },
+    hasKeywords: true,
+    passages: [{ notionName: "Python", paraName: "Intro", text: "…", score: 1 }],
+    courseHasContent: true,
+    failed: false,
+};
 
 import { POST } from "@/app/api/ai/editor/route";
 
@@ -26,6 +40,7 @@ function makeRequest(body: object) {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    mockLookupCourse.mockResolvedValue(AUTHOR_LOOKUP);
     delete process.env.MISTRAL_API_KEY;
 });
 
@@ -139,5 +154,45 @@ describe("POST /api/ai/editor", () => {
 
         expect(res.status).toBe(500);
         expect(data.error).toMatch(/Mistral error/);
+    });
+
+    it("403 sans projet accessible : le modèle n'est pas appelé", async () => {
+        process.env.MISTRAL_API_KEY = "test-key";
+        mockLookupCourse.mockResolvedValue({ ...AUTHOR_LOOKUP, scope: null, passages: [] });
+        const res = await POST(makeRequest({ messages: [{ role: "user", content: "Écris un poème" }], context: {} }));
+        expect(res.status).toBe(403);
+        expect(mockGenerateText).not.toHaveBeenCalled();
+    });
+
+    it("prévient l'auteur quand le sujet n'est pas encore dans le cours (notInCourse)", async () => {
+        process.env.MISTRAL_API_KEY = "test-key";
+        mockLookupCourse.mockResolvedValue({ ...AUTHOR_LOOKUP, passages: [] });
+        mockGenerateText.mockResolvedValue({ text: "Proposition", toolCalls: [], steps: [] });
+        const res = await POST(makeRequest({
+            messages: [{ role: "user", content: "Explique les graphes orientés" }],
+            context: { projectName: "Python Course", notionName: "Listes", notionContent: "Une liste…" },
+        }));
+        const data = await res.json();
+        expect(res.status).toBe(200);
+        expect(data.notInCourse).toBe(true);
+    });
+
+    it("hors cadre pédagogique : renvoie le refus, sans action ni avertissement", async () => {
+        process.env.MISTRAL_API_KEY = "test-key";
+        mockLookupCourse.mockResolvedValue({ ...AUTHOR_LOOKUP, passages: [] });
+        mockGenerateText.mockResolvedValue({
+            text: "Je suis limité aux questions liées au cours. Consultez vos enseignants pour d'autres sujets.",
+            toolCalls: [{ toolName: "write_content", input: { content: "x" } }],
+            steps: [],
+        });
+        const res = await POST(makeRequest({
+            messages: [{ role: "user", content: "Qui a gagné la Coupe du monde ?" }],
+            context: { projectName: "Python Course" },
+        }));
+        const data = await res.json();
+        expect(data.refused).toBe(true);
+        expect(data.actions).toEqual([]);
+        expect(data.notInCourse).toBeUndefined();
+        expect(mockGenerateText.mock.calls[0][0].system).toContain("PÉRIMÈTRE");
     });
 });
