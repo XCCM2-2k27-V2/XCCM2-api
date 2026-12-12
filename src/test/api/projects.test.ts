@@ -96,11 +96,40 @@ describe("GET /api/projects", () => {
             },
         ]);
 
+        mockPrisma.invitation.findMany.mockResolvedValueOnce([
+            {
+                inv_id: "inv-1",
+                role: "EDITOR",
+                invitation_state: "Accepted",
+                invitation_token: "token-1",
+                project: invitedProject,
+            },
+        ]);
+        mockPrisma.invitation.findMany.mockResolvedValueOnce([]); // collaborateurs des projets
+
         const res = await GET(makeGet({ "x-user-id": "user-1" }));
         const data = await res.json();
 
         expect(data.data.count).toBe(2);
         expect(data.data.projects[1].user_role).toBe("EDITOR");
+    });
+
+    it("renvoie les collaborateurs acceptés de chaque projet", async () => {
+        const ownedProject = { pr_id: "p1", pr_name: "Mine", owner_id: "user-1", documents: [] };
+        mockPrisma.project.findMany.mockResolvedValue([ownedProject]);
+        mockPrisma.invitation.findMany
+            .mockResolvedValueOnce([]) // mes invitations
+            .mockResolvedValueOnce([
+                { pr_id: "p1", role: "EDITOR", guest: { user_id: "u2", firstname: "Alice", lastname: "B" } },
+                { pr_id: "p1", role: "VIEWER", guest: null }, // invité introuvable : ignoré
+            ]);
+
+        const res = await GET(makeGet({ "x-user-id": "user-1" }));
+        const data = await res.json();
+
+        expect(data.data.projects[0].collaborators).toEqual([
+            { user_id: "u2", firstname: "Alice", lastname: "B", role: "EDITOR" },
+        ]);
     });
 });
 

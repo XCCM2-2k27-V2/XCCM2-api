@@ -76,6 +76,12 @@ export async function DELETE(
         });
         await cacheService.del(`projects:user:${invitation.guest_id}`);
 
+        // Les listes de projets de l'hôte et de l'invité ont changé : on vide leur cache
+        await Promise.all([
+            cacheService.del(`projects:user:${invitation.host_id}`),
+            cacheService.del(`projects:user:${invitation.guest_id}`),
+        ]);
+
         return successResponse(
             "Invitation révoquée avec succès",
             {
