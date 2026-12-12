@@ -4,6 +4,7 @@
 
 import crypto from "crypto";
 import prisma from "@/lib/prisma";
+import { cacheService } from "@/services/cache-service";
 import { InvitationEmailData } from "@/types/invitation.types";
 
 /**
@@ -115,6 +116,8 @@ export async function acceptInvitation(token: string) {
         include: { project: true, guest: true },
     });
 
+    // Le projet accepté doit apparaître tout de suite dans la liste de l'invité
+    await cacheService.del(`projects:user:${invitation.guest_id}`);
     await markInvitationNotificationRead(invitation.guest_id, token);
 
     return updated;

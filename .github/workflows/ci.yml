@@ -1,0 +1,31 @@
+# Vérifie chaque push, sur toutes les branches : installation, tests, build.
+# Le job s'appelle « test » : c'est la vérification exigée par la règle de protection de main.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      # Valeurs factices : le build exige que ces variables existent, sans s'en servir.
+      DATABASE_URL: mongodb://localhost:27017/ci
+      JWT_SECRET: ci
+      NEXTAUTH_SECRET: ci
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build

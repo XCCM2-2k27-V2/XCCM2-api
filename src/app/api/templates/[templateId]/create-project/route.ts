@@ -32,6 +32,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { indexProjectSafe } from '@/lib/ai/retrieval';
+import { cacheService } from '@/services/cache-service';
 import { extractTokenFromHeader, verifyToken } from '@/lib/auth';
 
 export async function POST(
@@ -148,6 +149,7 @@ export async function POST(
 
         // 🔎 Indexer les notions du modèle pour la recherche de l'assistant IA
         await indexProjectSafe(project.pr_id);
+        await cacheService.del(`projects:user:${payload.userId}`);
 
         return NextResponse.json({
             success: true,
