@@ -234,6 +234,7 @@ export async function GET(request: NextRequest) {
             : [];
         const collaboratorsByProject = new Map<string, any[]>();
         for (const inv of acceptedInvites) {
+            if (!inv.guest) continue; // invité introuvable : on ignore cette invitation
             const list = collaboratorsByProject.get(inv.pr_id) ?? [];
             list.push({
                 user_id: inv.guest.user_id,
