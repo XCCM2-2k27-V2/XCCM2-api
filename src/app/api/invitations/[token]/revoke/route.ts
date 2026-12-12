@@ -74,6 +74,7 @@ export async function DELETE(
         await prisma.invitation.delete({
             where: { id: invitation.id },
         });
+        await cacheService.del(`projects:user:${invitation.guest_id}`);
 
         // Les listes de projets de l'hôte et de l'invité ont changé : on vide leur cache
         await Promise.all([
