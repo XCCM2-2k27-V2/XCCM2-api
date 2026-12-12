@@ -1,3 +1,4 @@
+import type { ExportLayout } from "@/types/document.types";
 /**
  * @fileoverview Service de génération et publication de documents
  * Publication via object-storage (Supabase Storage ou MinIO)
@@ -106,12 +107,13 @@ export async function getProjectForExport(
 
 export async function generateDocument(
     project: ProjectForExport,
-    format: DocumentFormat
+    format: DocumentFormat,
+    layout?: ExportLayout
 ): Promise<PassThrough | Buffer> {
     if (format === "pdf") {
-        return await generatePDF(project);
+        return await generatePDF(project, layout);
     }
-    return await generateDOCX(project);
+    return await generateDOCX(project, layout);
 }
 
 /**
