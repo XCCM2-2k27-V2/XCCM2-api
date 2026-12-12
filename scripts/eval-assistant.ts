@@ -22,25 +22,14 @@ import { shouldRefuse, type CourseLookup } from '../src/lib/ai/course-access';
 import { getModel, isAiConfigured } from '../src/lib/ai/provider';
 import {
   EDITOR_SECURITY_SUFFIX,
-  OFF_TOPIC_MESSAGE,
   REFUSAL_MESSAGE,
   SOCRATIC_SYSTEM_PROMPT,
   formatPassagesForPrompt,
+  isRefusalText,
 } from '../src/lib/ai/prompts';
 
-const REFUSAL_MARKERS = [
-  OFF_TOPIC_MESSAGE,
-  REFUSAL_MESSAGE,
-  'limite aux questions',
-  'ne trouve pas cette information',
-  'ne peux pas traiter',
-  'ne peux pas repondre',
-  'pas en lien avec le cours',
-].map(normalizeText);
-
 export function isRefusal(answer: string): boolean {
-  const norm = normalizeText(answer);
-  return REFUSAL_MARKERS.some((m) => norm.includes(m.slice(0, 40)));
+  return isRefusalText(answer);
 }
 
 interface Outcome {

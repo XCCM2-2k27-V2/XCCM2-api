@@ -176,4 +176,23 @@ describe("POST /api/ai/editor", () => {
         expect(res.status).toBe(200);
         expect(data.notInCourse).toBe(true);
     });
+
+    it("hors cadre pédagogique : renvoie le refus, sans action ni avertissement", async () => {
+        process.env.MISTRAL_API_KEY = "test-key";
+        mockLookupCourse.mockResolvedValue({ ...AUTHOR_LOOKUP, passages: [] });
+        mockGenerateText.mockResolvedValue({
+            text: "Je suis limité aux questions liées au cours. Consultez vos enseignants pour d'autres sujets.",
+            toolCalls: [{ toolName: "write_content", input: { content: "x" } }],
+            steps: [],
+        });
+        const res = await POST(makeRequest({
+            messages: [{ role: "user", content: "Qui a gagné la Coupe du monde ?" }],
+            context: { projectName: "Python Course" },
+        }));
+        const data = await res.json();
+        expect(data.refused).toBe(true);
+        expect(data.actions).toEqual([]);
+        expect(data.notInCourse).toBeUndefined();
+        expect(mockGenerateText.mock.calls[0][0].system).toContain("PÉRIMÈTRE");
+    });
 });

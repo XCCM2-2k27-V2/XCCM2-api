@@ -16,7 +16,7 @@ import {
   stepCountIs,
 } from '@/lib/ai/editor-tools';
 import { lookupCourse, lastUserQuestions, shouldRefuse, toSources } from '@/lib/ai/course-access';
-import { formatPassagesForPrompt } from '@/lib/ai/prompts';
+import { EDITOR_SCOPE_RULES, formatPassagesForPrompt, isRefusalText } from '@/lib/ai/prompts';
 
 export const maxDuration = 60;
 
@@ -57,12 +57,17 @@ export async function POST(req: Request) {
 
     const result = await generateText({
       model: getModel(),
-      system: EDITOR_CHAT_PROMPT + buildContextBlock(context) + passagesBlock,
+      system: EDITOR_CHAT_PROMPT + EDITOR_SCOPE_RULES + buildContextBlock(context) + passagesBlock,
       messages: coreMessages,
       tools: getEditorTools(),
       stopWhen: stepCountIs(3),
       maxOutputTokens: 4096,
     });
+
+    // Demande hors cadre pédagogique refusée par le modèle : ni action, ni avertissement
+    if (result.text && isRefusalText(result.text)) {
+      return Response.json({ text: result.text, actions: [], refused: true });
+    }
 
     const actions = extractActionsFromResult(result);
     const text = result.text || (actions.length > 0
