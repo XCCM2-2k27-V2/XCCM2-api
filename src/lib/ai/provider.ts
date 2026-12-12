@@ -9,14 +9,14 @@ import type { LanguageModel } from 'ai';
  * AI_PROVIDER=hosted : modèle hébergé par nous, via une API compatible OpenAI
  *   (Ollama, vLLM, llama.cpp…). Variables :
  *   - AI_BASE_URL    obligatoire, ex. http://ollama:11434/v1
- *   - AI_MODEL       modèle principal (défaut qwen2.5:7b-instruct)
+ *   - AI_MODEL       modèle principal (défaut xccm2-pedagogue, voir infra/ia)
  *   - AI_MODEL_FAST  modèle léger pour reformulation / chatbot (défaut = AI_MODEL)
  *   - AI_API_KEY     optionnel (Ollama l'ignore)
  */
 
 export type ModelRole = 'chat' | 'fast';
 
-const DEFAULT_HOSTED_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_HOSTED_MODEL = 'xccm2-pedagogue';
 
 function providerName(): 'mistral' | 'hosted' {
   return process.env.AI_PROVIDER === 'hosted' ? 'hosted' : 'mistral';

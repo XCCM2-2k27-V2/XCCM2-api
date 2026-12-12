@@ -97,6 +97,6 @@ describe("provider — mode hosted", () => {
         expect(getModel("fast")).toBe("hosted:unique");
 
         delete process.env.AI_MODEL;
-        expect(getModel("chat")).toBe("hosted:qwen2.5:7b-instruct");
+        expect(getModel("chat")).toBe("hosted:xccm2-pedagogue");
     });
 });
