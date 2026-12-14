@@ -3,6 +3,7 @@
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
+import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import {
   AGENT_PERFORMANCE_SUFFIX,
@@ -31,6 +32,18 @@ const FINAL_STATUS = ['completed', 'failed', 'cancelled'] as const;
 type ToolChoice =
   | 'auto'
   | { type: 'tool'; toolName: 'create_structure' | 'create_exercise' };
+
+type AgentAction = { type: string; data: unknown; status: string };
+type PlannedStep = {
+  id: string;
+  type: 'structure' | 'exercise';
+  title: string;
+  status: 'pending' | 'done' | 'failed';
+  actions: AgentAction[];
+  error: string | null;
+  dependsOn?: string;
+  notionPaths?: Array<{ partTitle: string; chapterTitle: string; paraName: string; notionName: string }>;
+};
 
 function isObjectId(value: unknown): value is string {
   return typeof value === 'string' && OBJECT_ID_PATTERN.test(value);
@@ -70,6 +83,32 @@ async function runAgentGeneration(
 
 function remainingBudgetMs(startedAt: number): number {
   return Math.max(0, VERCEL_BUDGET_MS - (Date.now() - startedAt));
+}
+
+function normalizedTitle(value: unknown): string {
+  return String(value || '').trim().toLocaleLowerCase();
+}
+
+function structureActionsForPart(actions: AgentAction[], partTitle: string): AgentAction[] {
+  return actions.flatMap((action) => {
+    if (action.type !== 'create_structure') return [];
+    const data = action.data as { parts?: Array<Record<string, unknown>> } | null;
+    const parts = (data?.parts || []).filter((part) => (
+      normalizedTitle(part.title || part.part_title) === normalizedTitle(partTitle)
+    ));
+    return parts.length ? [{ ...action, data: { ...data, parts } }] : [];
+  });
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error
+    && (error.name === 'TimeoutError' || error.name === 'AbortError'
+      || /timed out|timeout|aborted/i.test(error.message));
+}
+
+function stepFailureMessage(error: unknown): string {
+  if (isTimeoutError(error)) return 'Le délai de génération de cette étape est dépassé.';
+  return 'La génération de cette étape a échoué. Réessayez.';
 }
 
 function buildExercisePassPrompt(
@@ -138,6 +177,306 @@ export async function POST(req: Request) {
 
   try {
     const { messages, context } = body;
+
+    if (['plan', 'approvePlan', 'runStep', 'cancel'].includes(body.operation)) {
+      const ownerId = await getAuthenticatedUserId(req);
+      if (!ownerId) {
+        return Response.json({ error: 'Authentification requise' }, { status: 401 });
+      }
+      if (!body.executionId) {
+        return Response.json({ error: 'executionId requis' }, { status: 400 });
+      }
+      if (!isObjectId(body.executionId)) {
+        return Response.json({ error: 'executionId invalide' }, { status: 400 });
+      }
+
+      const execution = await prisma.agentExecution.findUnique({
+        where: { id: body.executionId },
+      });
+      if (!execution) {
+        return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
+      }
+      if (execution.ownerId !== ownerId) {
+        return Response.json({ error: 'Accès refusé' }, { status: 403 });
+      }
+
+      if (body.operation === 'plan') {
+        if (typeof body.userText !== 'string' || !body.userText.trim()) {
+          return Response.json({ error: 'userText invalide' }, { status: 400 });
+        }
+        const intent = detectAgentIntent(body.userText);
+        const agentContext = context && typeof context === 'object' && !Array.isArray(context)
+          ? context as Record<string, unknown>
+          : {};
+        let structureActions: AgentAction[] = [];
+
+        if (intent.wantsCourse) {
+          if (!process.env.MISTRAL_API_KEY) {
+            return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
+          }
+          const planResult = await runAgentGeneration(
+            [{
+              role: 'user',
+              content: `Prépare le plan du cours demandé : "${body.userText}". `
+                + 'Utilise create_structure uniquement comme brouillon de plan, sans écrire ni insérer dans le cours.',
+            }],
+            agentContext,
+            { toolChoice: { type: 'tool', toolName: 'create_structure' }, maxSteps: 1 },
+          );
+          structureActions = extractActionsFromResult(planResult)
+            .filter((action) => action.type === 'create_structure');
+          if (!hasValidStructureActions(structureActions) || !hasRichStructureContent(structureActions)) {
+            return Response.json({ error: 'Impossible de préparer un plan de cours valide.' }, { status: 502 });
+          }
+        }
+
+        const plannedSteps: PlannedStep[] = [];
+        const parts = structureActions.flatMap((action) => {
+          const data = action.data as { parts?: Array<Record<string, unknown>> };
+          return data.parts || [];
+        });
+        const exerciseNotions: Array<{
+          stepId: string;
+          partTitle: string;
+          chapterTitle: string;
+          paraName: string;
+          notionName: string;
+        }> = [];
+
+        parts.forEach((part, index) => {
+          const partTitle = String(part.title || part.part_title || '').trim();
+          if (!partTitle) return;
+          const structureStepId = `structure-${index + 1}`;
+          plannedSteps.push({
+            id: structureStepId,
+            type: 'structure',
+            title: partTitle,
+            status: 'pending',
+            actions: [],
+            error: null,
+          });
+          const partActions = structureActionsForPart(structureActions, partTitle);
+          for (const notion of listNotionsFromStructureActions(partActions)) {
+            exerciseNotions.push({ stepId: structureStepId, ...notion });
+          }
+        });
+
+        if (intent.wantsExercises) {
+          if (intent.wantsCourse) {
+            const structureSteps = plannedSteps.filter((step) => step.type === 'structure');
+            for (const structureStep of structureSteps) {
+              const notionPaths = exerciseNotions
+                .filter((notion) => notion.stepId === structureStep.id)
+                .map(({ stepId: _stepId, ...notion }) => notion);
+              if (!notionPaths.length) continue;
+              plannedSteps.push({
+                id: `exercise-${structureStep.id}`,
+                type: 'exercise',
+                title: `Exercices pour ${structureStep.title}`,
+                status: 'pending',
+                actions: [],
+                error: null,
+                dependsOn: structureStep.id,
+                notionPaths,
+              });
+            }
+            if (!plannedSteps.some((step) => step.type === 'exercise')) {
+              return Response.json({ error: 'Choisissez une notion' }, { status: 400 });
+            }
+          } else {
+            const notionName = String(agentContext.notionName || '').trim();
+            if (!notionName) {
+              return Response.json({ error: 'Choisissez une notion' }, { status: 400 });
+            }
+            const notionPath = {
+              partTitle: String(agentContext.partTitle || 'Partie'),
+              chapterTitle: String(agentContext.chapterTitle || 'Chapitre'),
+              paraName: String(agentContext.paraName || 'Paragraphe'),
+              notionName,
+            };
+            plannedSteps.push({
+              id: 'exercise-1',
+              type: 'exercise',
+              title: `Exercices pour ${notionName}`,
+              status: 'pending',
+              actions: [],
+              error: null,
+              notionPaths: [notionPath],
+            });
+          }
+        }
+
+        const updated = await prisma.agentExecution.update({
+          where: { id: body.executionId },
+          data: {
+            prompt: body.userText,
+            status: 'planning',
+            currentStep: 0,
+            steps: plannedSteps as unknown as Prisma.InputJsonValue,
+            result: null,
+            error: null,
+            completedAt: null,
+          },
+        });
+        return Response.json({ execution: updated, plan: plannedSteps });
+      }
+
+      if (body.operation === 'approvePlan') {
+        if (execution.status !== 'planning') {
+          return Response.json({ error: 'Le plan ne peut plus être approuvé.' }, { status: 409 });
+        }
+        const updated = await prisma.agentExecution.update({
+          where: { id: body.executionId },
+          data: { status: 'running', error: null, completedAt: null },
+        });
+        return Response.json({ execution: updated });
+      }
+
+      if (body.operation === 'cancel') {
+        const updated = await prisma.agentExecution.update({
+          where: { id: body.executionId },
+          data: { status: 'cancelled', completedAt: new Date() },
+        });
+        return Response.json({ execution: updated });
+      }
+
+      if (['planning', 'completed', 'cancelled'].includes(execution.status)) {
+        return Response.json({ error: 'Cette exécution ne peut pas lancer d’étape.' }, { status: 409 });
+      }
+      if (!process.env.MISTRAL_API_KEY) {
+        return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
+      }
+
+      const steps = Array.isArray(execution.steps)
+        ? execution.steps as unknown as PlannedStep[]
+        : [];
+      if (!Array.isArray(execution.steps)) {
+        return Response.json({ error: 'Plan d’exécution invalide.' }, { status: 400 });
+      }
+      const stepIndex = steps.findIndex((step) => step.status !== 'done');
+      const agentContext = context && typeof context === 'object' && !Array.isArray(context)
+        ? context as Record<string, unknown>
+        : {};
+      let step: PlannedStep | undefined = stepIndex >= 0 ? steps[stepIndex] : undefined;
+
+      if (step?.dependsOn) {
+        const dependency = steps.find((candidate) => candidate.id === step?.dependsOn);
+        if (!dependency || dependency.status !== 'done') {
+          return Response.json({ error: 'L’étape prérequise doit être terminée avant les exercices.' }, { status: 409 });
+        }
+      }
+
+      if (step) {
+        let actions: AgentAction[] = [];
+        let failureMessage: string | null = null;
+        try {
+          if (step.type === 'structure') {
+            const structurePrompt = `Génère uniquement la partie "${step.title}" demandée par : "${execution.prompt}". `
+              + 'Retourne une structure riche et valide, sans générer les autres parties.';
+            const firstResult = await runAgentGeneration(
+              [{ role: 'user', content: structurePrompt }],
+              agentContext,
+              { toolChoice: { type: 'tool', toolName: 'create_structure' }, maxSteps: 2 },
+            );
+            actions = structureActionsForPart(
+              extractActionsFromResult(firstResult).filter((action) => action.type === 'create_structure'),
+              step.title,
+            );
+            if (!hasValidStructureActions(actions) || !hasRichStructureContent(actions)) {
+              const retryResult = await runAgentGeneration(
+                [
+                  { role: 'user', content: structurePrompt },
+                  ...(firstResult.text ? [{ role: 'assistant' as const, content: firstResult.text }] : []),
+                  {
+                    role: 'user',
+                    content: `Corrige uniquement la partie "${step.title}". Chaque notion doit avoir un contenu riche d’au moins 30 mots.`,
+                  },
+                ],
+                agentContext,
+                { toolChoice: { type: 'tool', toolName: 'create_structure' }, maxSteps: 2 },
+              );
+              actions = structureActionsForPart(
+                extractActionsFromResult(retryResult).filter((action) => action.type === 'create_structure'),
+                step.title,
+              );
+            }
+            if (!hasValidStructureActions(actions) || !hasRichStructureContent(actions)) {
+              actions = [];
+              failureMessage = `La partie « ${step.title} » est incomplète ou invalide après une nouvelle tentative.`;
+            }
+          } else {
+            const dependency = step.dependsOn
+              ? steps.find((candidate) => candidate.id === step?.dependsOn)
+              : undefined;
+            const notions = dependency
+              ? listNotionsFromStructureActions(dependency.actions)
+              : step.notionPaths || [];
+            if (!notions.length) {
+              failureMessage = 'Aucune notion valide n’est disponible pour générer les exercices.';
+            } else {
+              const exercisePrompt = buildExercisePassPrompt(
+                execution.prompt,
+                detectAgentIntent(execution.prompt).exerciseTypes,
+                notions,
+              );
+              const firstResult = await runAgentGeneration(
+                [{ role: 'user', content: exercisePrompt }],
+                agentContext,
+                { toolChoice: { type: 'tool', toolName: 'create_exercise' }, maxSteps: 6 },
+              );
+              actions = extractActionsFromResult(firstResult)
+                .filter((action) => action.type === 'create_exercise');
+              if (!actions.length) {
+                failureMessage = 'Aucun exercice n’a été généré pour cette étape.';
+              } else if (!hasValidExerciseActions(actions)) {
+                const retryResult = await runAgentGeneration(
+                  [
+                    { role: 'user', content: exercisePrompt },
+                    ...(firstResult.text ? [{ role: 'assistant' as const, content: firstResult.text }] : []),
+                    { role: 'user', content: 'Corrige les exercices : titres, chemins de notion exacts et paramètres valides, avec au moins une réponse correcte.' },
+                  ],
+                  agentContext,
+                  { toolChoice: { type: 'tool', toolName: 'create_exercise' }, maxSteps: 6 },
+                );
+                actions = extractActionsFromResult(retryResult)
+                  .filter((action) => action.type === 'create_exercise');
+                if (!actions.length || !hasValidExerciseActions(actions)) {
+                  actions = [];
+                  failureMessage = 'Les exercices générés sont incomplets ou invalides après une nouvelle tentative.';
+                }
+              }
+            }
+          }
+        } catch (error) {
+          actions = [];
+          failureMessage = stepFailureMessage(error);
+        }
+
+        step = {
+          ...step,
+          status: failureMessage ? 'failed' : 'done',
+          actions,
+          error: failureMessage,
+        };
+        steps[stepIndex] = step;
+      }
+
+      const failedStep = steps.find((candidate) => candidate.status === 'failed');
+      const allDone = steps.every((candidate) => candidate.status === 'done');
+      const nextStepIndex = steps.findIndex((candidate) => candidate.status !== 'done');
+      const nextStatus = allDone ? 'completed' : failedStep ? 'failed' : 'running';
+      const updated = await prisma.agentExecution.update({
+        where: { id: body.executionId },
+        data: {
+          steps: steps as unknown as Prisma.InputJsonValue,
+          currentStep: nextStepIndex >= 0 ? nextStepIndex : steps.length,
+          status: nextStatus,
+          error: failedStep?.error ?? null,
+          completedAt: FINAL_STATUS.some((status) => status === nextStatus) ? new Date() : null,
+        },
+      });
+      return Response.json({ step: step ?? null, execution: updated, actions: step?.actions ?? [] });
+    }
 
     if (body.operation === 'createExecution' || body.operation === 'checkpoint') {
       const ownerId = await getAuthenticatedUserId(req);

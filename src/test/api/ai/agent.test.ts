@@ -58,8 +58,9 @@ afterEach(() => {
 
 function richPart(overrides: Record<string, unknown> = {}) {
   const intro = '<p>Introduction pédagogique détaillée pour cette section du cours avec contexte et objectifs.</p>';
-  const content = '<p>Contenu pédagogique complet avec explications, exemples et points clés pour bien comprendre la notion en profondeur.</p>'
-    + '<p>Deuxième paragraphe avec détails supplémentaires et synthèse des idées importantes à retenir.</p>';
+  const content = '<p>Contenu pédagogique complet avec explications, exemples concrets et points clés pour bien comprendre la notion en profondeur. '
+    + 'Cette présentation développe les concepts essentiels, montre leurs liens et aide l’apprenant à les réutiliser dans des situations variées.</p>'
+    + '<p>Un second paragraphe apporte des détails supplémentaires, une synthèse des idées importantes et des repères utiles pour poursuivre l’apprentissage.</p>';
   return {
     title: 'Introduction',
     intro,
@@ -76,7 +77,328 @@ function richPart(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeExecution(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'b'.repeat(24),
+    ownerId: 'a'.repeat(24),
+    prompt: 'Construis un cours sur Python',
+    status: 'running',
+    currentStep: 0,
+    steps: [],
+    ...overrides,
+  };
+}
+
+function structureResult(part: ReturnType<typeof richPart>) {
+  return {
+    text: '',
+    toolCalls: [],
+    steps: [{ toolCalls: [{ toolName: 'create_structure', input: { parts: [part] } }] }],
+  };
+}
+
+function exerciseResult() {
+  return {
+    text: '',
+    toolCalls: [],
+    steps: [{
+      toolCalls: [{
+        toolName: 'create_exercise',
+        input: {
+          type: 'QCM',
+          title: 'Question Python',
+          notionPath: {
+            partTitle: 'Introduction',
+            chapterTitle: 'Chapitre 1',
+            paraName: 'Para 1',
+            notionName: 'Notion 1',
+          },
+          parameters: {
+            question: 'Quelle réponse est correcte ?',
+            options: [
+              { id: 'a', text: 'Bonne réponse', isCorrect: true },
+              { id: 'b', text: 'Mauvaise réponse', isCorrect: false },
+            ],
+          },
+        },
+      }],
+    }],
+  };
+}
+
+function makeStep(
+  id: string,
+  type: 'structure' | 'exercise',
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    id,
+    type,
+    title: type === 'structure' ? 'Introduction' : 'Exercices pour Introduction',
+    status: 'pending',
+    actions: [],
+    error: null,
+    ...(type === 'exercise' ? { notionPaths: [{
+      partTitle: 'Introduction',
+      chapterTitle: 'Chapitre 1',
+      paraName: 'Para 1',
+      notionName: 'Notion 1',
+    }] } : {}),
+    ...overrides,
+  };
+}
+
 describe('POST /api/ai/agent', () => {
+  it('planifie sans écrire dans le cours et enregistre des étapes pending', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({ status: 'planning' }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue(structureResult(richPart()));
+
+    const res = await POST(makeRequest({
+      operation: 'plan',
+      executionId: 'b'.repeat(24),
+      userText: 'Construis un cours sur Python',
+      context: {},
+    }, authenticatedHeaders));
+    const data = await res.json();
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(data.plan).toHaveLength(1);
+    expect(data.plan[0]).toMatchObject({ type: 'structure', status: 'pending', actions: [], error: null });
+    expect(updateData.status).toBe('planning');
+    expect(updateData.steps[0].status).toBe('pending');
+    expect(updateData.steps[0].actions).toEqual([]);
+    expect(mockPrisma.project.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('refuse un plan d’exercices sans notion identifiable', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({ status: 'planning' }));
+
+    const res = await POST(makeRequest({
+      operation: 'plan',
+      executionId: 'b'.repeat(24),
+      userText: 'Génère 3 QCM',
+      context: {},
+    }, authenticatedHeaders));
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('Choisissez une notion');
+    expect(mockPrisma.agentExecution.update).not.toHaveBeenCalled();
+  });
+
+  it('approuve un plan en passant de planning à running', async () => {
+    const execution = makeExecution({ status: 'planning' });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+
+    const res = await POST(makeRequest({
+      operation: 'approvePlan',
+      executionId: 'b'.repeat(24),
+    }, authenticatedHeaders));
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(data.execution.status).toBe('running');
+    expect(mockPrisma.agentExecution.update.mock.calls[0][0].data.status).toBe('running');
+  });
+
+  it('refuse runStep avant approvePlan', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({ status: 'planning' }));
+
+    const res = await POST(makeRequest({
+      operation: 'runStep',
+      executionId: 'b'.repeat(24),
+    }, authenticatedHeaders));
+
+    expect(res.status).toBe(409);
+    expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('exécute une seule étape et la sauvegarde avant la réponse', async () => {
+    const execution = makeExecution({ steps: [makeStep('structure-1', 'structure')] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue(structureResult(richPart()));
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+    expect(data.step.status).toBe('done');
+    expect(data.actions).toHaveLength(1);
+    expect(mockPrisma.agentExecution.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.agentExecution.update.mock.calls[0][0].data.steps[0].actions).toHaveLength(1);
+  });
+
+  it('marque uniquement l’étape structure invalide failed après un retry', async () => {
+    const invalidPart = richPart({
+      title: 'Introduction',
+      chapters: [{
+        title: 'Chapitre 1',
+        intro: '<p>Introduction de chapitre suffisamment longue pour être lisible.</p>',
+        paragraphs: [{
+          title: 'Para 1',
+          intro: '<p>Introduction de paragraphe suffisamment longue.</p>',
+          notions: [{ title: 'Notion 1', content: '<p>Trop court.</p>' }],
+        }],
+      }],
+    });
+    const execution = makeExecution({ steps: [
+      makeStep('structure-1', 'structure'),
+      makeStep('structure-2', 'structure', { title: 'Suite' }),
+    ] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText
+      .mockResolvedValueOnce(structureResult(invalidPart))
+      .mockResolvedValueOnce(structureResult(invalidPart));
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+    const savedSteps = mockPrisma.agentExecution.update.mock.calls[0][0].data.steps;
+
+    expect(res.status).toBe(200);
+    expect(mockGenerateText).toHaveBeenCalledTimes(2);
+    expect(data.step.status).toBe('failed');
+    expect(savedSteps[0].status).toBe('failed');
+    expect(savedSteps[1].status).toBe('pending');
+    expect(savedSteps[1].actions).toEqual([]);
+  });
+
+  it('ne génère pas d’exercices tant que la structure dépendante est failed', async () => {
+    const execution = makeExecution({ steps: [
+      makeStep('structure-1', 'structure', { status: 'failed', error: 'Structure invalide' }),
+      makeStep('exercise-1', 'exercise', { dependsOn: 'structure-1' }),
+    ] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText
+      .mockResolvedValueOnce(structureResult(richPart({ title: 'Introduction' })));
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(data.step.type).toBe('structure');
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+    expect(mockGenerateText.mock.calls[0][0].toolChoice).toEqual({ type: 'tool', toolName: 'create_structure' });
+  });
+
+  it('marque failed sans retry quand l’IA ne renvoie aucun exercice', async () => {
+    const execution = makeExecution({ steps: [makeStep('exercise-1', 'exercise')] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue({ text: '', toolCalls: [], steps: [] });
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+    expect(data.step.status).toBe('failed');
+    expect(updateData.status).toBe('failed');
+    expect(updateData.error).toMatch(/Aucun exercice/);
+  });
+
+  it('termine l’exécution après la dernière étape et renseigne completedAt', async () => {
+    const structureAction = { type: 'create_structure', data: { parts: [richPart()] }, status: 'pending' };
+    const execution = makeExecution({ steps: [
+      makeStep('structure-1', 'structure', { status: 'done', actions: [structureAction] }),
+      makeStep('exercise-1', 'exercise', { dependsOn: 'structure-1' }),
+    ] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue(exerciseResult());
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(data.step.status).toBe('done');
+    expect(updateData.status).toBe('completed');
+    expect(updateData.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('reprend à la première étape non done après une interruption', async () => {
+    const completedStructure = { type: 'create_structure', data: { parts: [richPart({ title: 'Terminé' })] }, status: 'pending' };
+    const execution = makeExecution({ steps: [
+      makeStep('structure-1', 'structure', { status: 'done', actions: [completedStructure] }),
+      makeStep('exercise-1', 'exercise', { status: 'done', dependsOn: 'structure-1' }),
+      makeStep('structure-2', 'structure', { title: 'Suite' }),
+      makeStep('exercise-2', 'exercise', { title: 'Exercices pour Suite', dependsOn: 'structure-2' }),
+    ] });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue(structureResult(richPart({ title: 'Suite' })));
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(data.step.id).toBe('structure-2');
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+    expect(updateData.steps[0].status).toBe('done');
+    expect(updateData.steps[2].status).toBe('done');
+    expect(updateData.currentStep).toBe(3);
+  });
+
+  it.each(['runStep', 'cancel'])('refuse %s pour une exécution appartenant à un autre utilisateur', async (operation) => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({ ownerId: 'c'.repeat(24) }));
+
+    const res = await POST(makeRequest({ operation, executionId: 'b'.repeat(24) }, authenticatedHeaders));
+
+    expect(res.status).toBe(403);
+    expect(mockPrisma.agentExecution.update).not.toHaveBeenCalled();
+  });
+
+  it('rejette executionId abc pour runStep', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+
+    const res = await POST(makeRequest({ operation: 'runStep', executionId: 'abc' }, authenticatedHeaders));
+
+    expect(res.status).toBe(400);
+    expect(mockPrisma.agentExecution.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('annule l’exécution sans supprimer les étapes done', async () => {
+    const doneStep = makeStep('structure-1', 'structure', { status: 'done' });
+    const execution = makeExecution({ steps: [doneStep], currentStep: 1 });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(execution);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({ ...execution, ...data }));
+
+    const res = await POST(makeRequest({ operation: 'cancel', executionId: 'b'.repeat(24) }, authenticatedHeaders));
+    const data = await res.json();
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(updateData.status).toBe('cancelled');
+    expect(updateData.completedAt).toBeInstanceOf(Date);
+    expect(updateData).not.toHaveProperty('steps');
+    expect(data.execution.steps).toEqual([doneStep]);
+  });
+
   it('priorise userText pour détecter l’intention malgré le cadrage dans context', async () => {
     process.env.MISTRAL_API_KEY = 'test-key';
     mockGenerateText.mockResolvedValue({ text: '', toolCalls: [], steps: [] });
