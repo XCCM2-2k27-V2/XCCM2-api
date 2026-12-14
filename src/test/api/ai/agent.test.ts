@@ -32,6 +32,7 @@ vi.mock('@/lib/auth', () => ({
 }));
 
 import { GET, POST } from '@/app/api/ai/agent/route';
+import { detectAgentIntent } from '@/lib/ai/editor-tools';
 
 const authenticatedHeaders = {
   'Content-Type': 'application/json',
@@ -76,6 +77,21 @@ function richPart(overrides: Record<string, unknown> = {}) {
 }
 
 describe('POST /api/ai/agent', () => {
+  it('priorise userText pour détecter l’intention malgré le cadrage dans context', async () => {
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue({ text: '', toolCalls: [], steps: [] });
+
+    const res = await POST(makeRequest({
+      userText: 'Génère 3 QCM',
+      messages: [{ role: 'user', content: 'Génère 3 QCM\nObjectif : comprendre la notion de pile' }],
+      context: { objectives: 'comprendre la notion de pile' },
+    }));
+    const data = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(data.intent).toMatchObject({ wantsCourse: false, wantsExercises: true });
+  });
+
   it('retourne 503 si MISTRAL_API_KEY est manquante', async () => {
     const res = await POST(makeRequest({
       messages: [{ role: 'user', content: 'Construis un cours' }],
@@ -322,6 +338,27 @@ describe('POST /api/ai/agent', () => {
 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('Corps de requête invalide');
+  });
+});
+
+describe('detectAgentIntent', () => {
+  it('détecte les exercices seuls sans interpréter les termes de cadrage comme un cours', () => {
+    expect(detectAgentIntent('Génère 3 QCM')).toMatchObject({
+      wantsCourse: false,
+      wantsExercises: true,
+    });
+    expect(detectAgentIntent('comprendre la notion de pile, niveau débutant')).toMatchObject({
+      wantsCourse: false,
+      wantsExercises: false,
+    });
+  });
+
+  it('détecte un cours explicite et une demande combinée', () => {
+    expect(detectAgentIntent('Construis un cours sur Python').wantsCourse).toBe(true);
+    expect(detectAgentIntent('un cours avec 3 QCM')).toMatchObject({
+      wantsCourse: true,
+      wantsExercises: true,
+    });
   });
 });
 

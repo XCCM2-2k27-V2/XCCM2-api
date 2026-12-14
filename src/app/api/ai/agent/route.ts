@@ -274,7 +274,8 @@ export async function POST(req: Request) {
       content: msg.content || '',
     }));
 
-    const lastUser = coreMessages.filter((m) => m.role === 'user').pop()?.content || '';
+    const lastMessageUser = coreMessages.filter((m) => m.role === 'user').pop()?.content || '';
+    const lastUser = typeof body.userText === 'string' ? body.userText : lastMessageUser;
     const intent = detectAgentIntent(lastUser);
 
     let actions: Array<{ type: string; data: unknown; status: string }> = [];
