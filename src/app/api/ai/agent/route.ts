@@ -24,10 +24,25 @@ export const maxDuration = 300;
 const VERCEL_BUDGET_MS = (maxDuration - 20) * 1000;
 const RETRY_MIN_REMAINING_MS = 45_000;
 const EXERCISE_PASS_MIN_MS = 40_000;
+const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
+const ALLOWED_STATUS = ['planning', 'running', 'completed', 'failed', 'cancelled'] as const;
+const FINAL_STATUS = ['completed', 'failed', 'cancelled'] as const;
 
 type ToolChoice =
   | 'auto'
   | { type: 'tool'; toolName: 'create_structure' | 'create_exercise' };
+
+function isObjectId(value: unknown): value is string {
+  return typeof value === 'string' && OBJECT_ID_PATTERN.test(value);
+}
+
+async function getAuthenticatedUserId(req: Request): Promise<string | null> {
+  const { extractTokenFromHeader, verifyToken } = await import('@/lib/auth');
+  const token = extractTokenFromHeader(req.headers.get('Authorization'));
+  const payload = token ? await verifyToken(token) : null;
+  const userId = payload?.userId ? String(payload.userId) : null;
+  return isObjectId(userId) ? userId : null;
+}
 
 async function runAgentGeneration(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>,
@@ -85,40 +100,95 @@ function buildExercisePassPrompt(
 }
 
 export async function GET(req: Request) {
+  const userId = await getAuthenticatedUserId(req);
+  if (!userId) {
+    return Response.json({ error: 'Authentification requise' }, { status: 401 });
+  }
+
   const executionId = new URL(req.url).searchParams.get('executionId');
   if (!executionId) {
     return Response.json({ error: 'executionId requis' }, { status: 400 });
+  }
+  if (!isObjectId(executionId)) {
+    return Response.json({ error: 'executionId invalide' }, { status: 400 });
   }
 
   const execution = await prisma.agentExecution.findUnique({ where: { id: executionId } });
   if (!execution) {
     return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
   }
+  if (execution.ownerId !== userId) {
+    return Response.json({ error: 'Accès refusé' }, { status: 403 });
+  }
   return Response.json({ execution });
 }
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
+  let body: any;
 
   try {
-    const body = await req.json();
+    body = await req.json();
+  } catch {
+    return Response.json({ error: 'Corps de requête invalide' }, { status: 400 });
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return Response.json({ error: 'Corps de requête invalide' }, { status: 400 });
+  }
+
+  try {
     const { messages, context } = body;
 
     if (body.operation === 'createExecution' || body.operation === 'checkpoint') {
-      const { extractTokenFromHeader, verifyToken } = await import('@/lib/auth');
-      const token = extractTokenFromHeader(req.headers.get('Authorization'));
-      const payload = token ? await verifyToken(token) : null;
-      const ownerId = payload?.userId ? String(payload.userId) : undefined;
+      const ownerId = await getAuthenticatedUserId(req);
+      if (!ownerId) {
+        return Response.json({ error: 'Authentification requise' }, { status: 401 });
+      }
 
       if (body.operation === 'createExecution') {
+        const projectId = body.projectId;
+        if (!projectId) {
+          return Response.json({ error: 'projectId requis' }, { status: 400 });
+        }
+        if (!isObjectId(projectId)) {
+          return Response.json({ error: 'projectId invalide' }, { status: 400 });
+        }
+        if (typeof body.prompt !== 'string' || body.prompt.length > 2000) {
+          return Response.json({ error: 'prompt invalide' }, { status: 400 });
+        }
+        if (body.steps !== undefined && !Array.isArray(body.steps)) {
+          return Response.json({ error: 'steps invalide' }, { status: 400 });
+        }
+
+        const project = await prisma.project.findFirst({
+          where: {
+            pr_id: projectId,
+            OR: [
+              { owner_id: ownerId },
+              {
+                invitations: {
+                  some: {
+                    guest_id: ownerId,
+                    invitation_state: 'Accepted',
+                  },
+                },
+              },
+            ],
+          },
+          select: { pr_name: true },
+        });
+        if (!project) {
+          return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
+        }
+
         const execution = await prisma.agentExecution.create({
           data: {
-            projectName: String(body.projectName || context?.projectName || ''),
+            projectName: project.pr_name,
             ownerId,
-            prompt: String(body.prompt || ''),
+            prompt: body.prompt,
             status: 'planning',
             currentStep: 0,
-            steps: body.steps || [],
+            steps: body.steps ?? [],
           },
         });
         return Response.json({ execution });
@@ -127,6 +197,15 @@ export async function POST(req: Request) {
       if (!body.executionId) {
         return Response.json({ error: 'executionId requis' }, { status: 400 });
       }
+      if (typeof body.status !== 'string' || !ALLOWED_STATUS.includes(body.status)) {
+        return Response.json({ error: 'status invalide' }, { status: 400 });
+      }
+      if (body.steps !== undefined && !Array.isArray(body.steps)) {
+        return Response.json({ error: 'steps invalide' }, { status: 400 });
+      }
+      if (!isObjectId(body.executionId)) {
+        return Response.json({ error: 'executionId invalide' }, { status: 400 });
+      }
 
       const execution = await prisma.agentExecution.findUnique({
         where: { id: body.executionId },
@@ -134,19 +213,28 @@ export async function POST(req: Request) {
       if (!execution) {
         return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
       }
-      if (ownerId && execution.ownerId && execution.ownerId !== ownerId) {
+      if (execution.ownerId !== ownerId) {
         return Response.json({ error: 'Accès refusé' }, { status: 403 });
+      }
+
+      const steps = body.steps ?? execution.steps;
+      const currentStep = body.currentStep === undefined ? execution.currentStep : body.currentStep;
+      if (!Array.isArray(steps)) {
+        return Response.json({ error: 'steps invalide' }, { status: 400 });
+      }
+      if (!Number.isInteger(currentStep) || currentStep < 0 || currentStep > steps.length) {
+        return Response.json({ error: 'currentStep invalide' }, { status: 400 });
       }
 
       const updated = await prisma.agentExecution.update({
         where: { id: body.executionId },
         data: {
-          status: String(body.status || 'running'),
-          currentStep: Number.isFinite(body.currentStep) ? body.currentStep : execution.currentStep,
-          steps: body.steps || execution.steps,
+          status: body.status,
+          currentStep,
+          steps,
           result: body.result ?? execution.result,
           error: body.error ?? null,
-          completedAt: body.status === 'done' || body.status === 'error'
+          completedAt: FINAL_STATUS.includes(body.status)
             ? new Date()
             : null,
         },
@@ -155,8 +243,15 @@ export async function POST(req: Request) {
     }
 
     if (body.operation === 'resume') {
+      const userId = await getAuthenticatedUserId(req);
+      if (!userId) {
+        return Response.json({ error: 'Authentification requise' }, { status: 401 });
+      }
       if (!body.executionId) {
         return Response.json({ error: 'executionId requis' }, { status: 400 });
+      }
+      if (!isObjectId(body.executionId)) {
+        return Response.json({ error: 'executionId invalide' }, { status: 400 });
       }
       const execution = await prisma.agentExecution.findUnique({
         where: { id: body.executionId },
@@ -164,11 +259,14 @@ export async function POST(req: Request) {
       if (!execution) {
         return Response.json({ error: 'Exécution introuvable' }, { status: 404 });
       }
+      if (execution.ownerId !== userId) {
+        return Response.json({ error: 'Accès refusé' }, { status: 403 });
+      }
       return Response.json({ execution });
     }
 
     if (!process.env.MISTRAL_API_KEY) {
-      return Response.json({ error: 'MISTRAL_API_KEY manquante' }, { status: 400 });
+      return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
     }
 
     const coreMessages = ((messages || []) as Array<{ role: string; content: string }>).map((msg) => ({
