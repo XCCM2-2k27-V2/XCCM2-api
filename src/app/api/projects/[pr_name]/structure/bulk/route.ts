@@ -11,10 +11,12 @@ import {
   successResponse,
   errorResponse,
   notFoundResponse,
+  forbiddenResponse,
   validationErrorResponse,
   serverErrorResponse,
 } from '@/utils/api-response';
 import { htmlToYdocBuffer, isEmptyEditorHtml, isYdocBufferEmpty } from '@/lib/ydoc-seed';
+import { sanitizeDeep } from '@/utils/sanitize-html';
 
 type RouteParams = { params: Promise<{ pr_name: string }> };
 
@@ -60,8 +62,22 @@ async function resolveProject(pr_name: string, userId: string) {
         },
       ],
     },
+    include: {
+      invitations: {
+        where: { guest_id: userId, invitation_state: 'Accepted' },
+        select: { role: true },
+      },
+    },
   });
   return projects.find((p) => p.owner_id === userId) || projects[0] || null;
+}
+
+/** Vrai si l'utilisateur n'est qu'invité en lecture seule (rôle VIEWER) sur ce projet. */
+function isReadOnlyGuest(
+  project: { owner_id: string; invitations: { role: string }[] },
+  userId: string,
+): boolean {
+  return project.owner_id !== userId && project.invitations.every((i) => i.role === 'VIEWER');
 }
 
 export async function POST(request: NextRequest, context: RouteParams) {
@@ -78,9 +94,13 @@ export async function POST(request: NextRequest, context: RouteParams) {
     if (!project) {
       return notFoundResponse('Projet non trouvé');
     }
+    if (isReadOnlyGuest(project, userId)) {
+      return forbiddenResponse('Vous avez un accès en lecture seule à ce projet : vous ne pouvez pas le modifier.');
+    }
 
     const body = await request.json();
-    const { parts } = bulkStructureSchema.parse(body);
+    // Contenu produit par l'IA : assaini avant enregistrement (introductions et notions).
+    const { parts } = bulkStructureSchema.parse(sanitizeDeep(body));
 
     const stats = {
       parts: 0,

@@ -40,7 +40,7 @@ async function makeFormDataRequest(file: File, userId = "u1") {
 
 describe("POST /api/upload", () => {
     beforeEach(() => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 19, resetInSeconds: 3600 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 19, resetInSeconds: 3600, unavailable: false });
     });
 
     it("refuse si l'utilisateur n'est pas authentifié", async () => {
@@ -50,7 +50,7 @@ describe("POST /api/upload", () => {
     });
 
     it("retourne 429 si le rate limit upload est atteint", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 3600 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 3600, unavailable: false });
         const req = new NextRequest("http://localhost/api/upload", {
             method: "POST",
             headers: { "x-user-id": "u1" },
