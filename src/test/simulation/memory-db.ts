@@ -14,7 +14,7 @@ const PRIMARY_KEY: Record<string, string> = {
     user: "user_id", project: "pr_id", part: "part_id", chapter: "chapter_id",
     paragraph: "para_id", notion: "notion_id", classroom: "id", enrollment: "id",
     classroomProject: "id", exercise: "id", submission: "id", notification: "id",
-    learningActivity: "id",
+    learningActivity: "id", submissionReview: "id",
 };
 
 /** Relations suivies par select / include : [modèle cible, champ local, champ cible, liste ?] */
@@ -29,7 +29,8 @@ const RELATIONS: Record<string, Record<string, [string, string, string, boolean]
 
 /** Valeurs par défaut du schéma appliquées à la création. */
 const DEFAULTS: Record<string, () => Row> = {
-    submission: () => ({ submitted_at: new Date(), grade_history: [], status: null, classroom_id: null, ai_score: null, ai_feedback: null, reviewed_by: null, reviewed_at: null }),
+    submission: () => ({ submitted_at: new Date(), status: null }),
+    submissionReview: () => ({ created_at: new Date(), grade_history: [], ai_score: null, ai_feedback: null, reviewed_by: null, reviewed_at: null }),
     notification: () => ({ created_at: new Date(), is_read: false }),
     exercise: () => ({ order: 0, settings: {}, project_id: null, part_id: null, chapter_id: null, para_id: null, notion_id: null }),
     learningActivity: () => ({ started_at: new Date(), last_seen: new Date(), duration_s: 0 }),
@@ -131,6 +132,11 @@ export class MemoryDb {
                 this.sort(this.table(name).filter((r) => matches(r, args.where)), args.orderBy).map((r) => this.shape(name, r, args)),
             count: async (args: Row = {}) => this.table(name).filter((r) => matches(r, args.where)).length,
             create: async (args: Row) => this.shape(name, this.insert(name, args.data), args),
+            upsert: async (args: Row) => {
+                const row = this.table(name).find((r) => matches(r, args.where));
+                if (!row) return this.shape(name, this.insert(name, args.create), args);
+                return model(name).update({ where: args.where, data: args.update, select: args.select, include: args.include });
+            },
             update: async (args: Row) => {
                 const row = this.table(name).find((r) => matches(r, args.where));
                 if (!row) throw new Error(`${name} introuvable`);

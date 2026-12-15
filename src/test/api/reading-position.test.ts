@@ -10,7 +10,7 @@ const { mockPrisma } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
 
-import { GET } from "@/app/api/classrooms/[classId]/activity/route";
+import { GET } from "@/app/api/classrooms/[classId]/reading-position/route";
 
 const CLASS = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const STUDENT = "bbbbbbbbbbbbbbbbbbbbbbbb";
@@ -19,7 +19,7 @@ const DOC = "dddddddddddddddddddddddd";
 const NOTION = "ffffffffffffffffffffffff";
 
 const call = (query: string, user: string = STUDENT) =>
-    GET(new NextRequest(`http://localhost/api/classrooms/${CLASS}/activity${query}`, { headers: { "x-user-id": user } }),
+    GET(new NextRequest(`http://localhost/api/classrooms/${CLASS}/reading-position${query}`, { headers: { "x-user-id": user } }),
         { params: Promise.resolve({ classId: CLASS }) });
 
 beforeEach(() => {

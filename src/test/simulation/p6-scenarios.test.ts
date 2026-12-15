@@ -25,7 +25,7 @@ vi.mock("@/services/cache-service", () => ({ cacheService: { invalidateProjectSt
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));
 
 import { GET as getSubmissions, POST as postSubmission, PATCH as patchSubmission } from "@/app/api/submissions/route";
-import { GET as getPosition } from "@/app/api/classrooms/[classId]/activity/route";
+import { GET as getPosition } from "@/app/api/classrooms/[classId]/reading-position/route";
 import { PATCH as patchGranule } from "@/app/api/projects/[pr_name]/granules/[id]/route";
 
 // ─── Outils ──────────────────────────────────────────────────────────────────
@@ -122,7 +122,7 @@ describe("P6 — simulation du parcours étudiant", () => {
     it("4. QRO non exacte en classe : l'IA propose, l'enseignant validera", async () => {
         ai.reply = '{"score": 8, "feedback": "Juste, sans accent."}';
         const r = await answer(W.etu, W.qro, { text: "Yaounde, la capitale politique" }, W.class);
-        const row = db.current.table("submission").at(-1);
+        const row = db.current.table("submissionReview").find((x: any) => x.submission_id === r.data.submission.id);
         observe("Réponse « Yaounde, la capitale politique »", "PENDING_REVIEW, note null, proposition 8 cachée à l'étudiant",
             `${r.data.result.status}, score=${r.data.result.score}, ai_score en base=${row.ai_score}, visible par l'étudiant=${r.data.submission.ai_score !== undefined}`,
             r.data.result.status === "PENDING_REVIEW" && r.data.result.score === null && row.ai_score === 8 && r.data.submission.ai_score === undefined);
@@ -140,7 +140,7 @@ describe("P6 — simulation du parcours étudiant", () => {
     it("6. IA indisponible : la copie attend quand même l'enseignant", async () => {
         ai.reply = new Error("Service IA hors ligne");
         const r = await answer(W.etu, W.qroa, { text: "Je ne sais pas trop" }, W.class);
-        const row = db.current.table("submission").at(-1);
+        const row = db.current.table("submissionReview").find((x: any) => x.submission_id === r.data.submission.id);
         ai.reply = '{"score": 7, "feedback": "Bonne idée, il manque le glucose."}';
         observe("Panne de l'IA pendant une QROA", "PENDING_REVIEW, sans proposition",
             `${r.status}, ${r.data.result.status}, ai_score=${row.ai_score}`,
@@ -273,6 +273,15 @@ describe("P6 — simulation du parcours étudiant", () => {
         observe("Aucune lecture, puis « Les capitales » et « Les fleuves », puis réouverture du cours", "null, puis « Les fleuves » ; null pour l'enseignant ; 403 pour un non-inscrit",
             `avant : ${empty.data.position}, après : ${r.data.position?.notion_id === W.n2 ? "Les fleuves" : r.data.position?.notion_id}, enseignant : ${teacher.data.position}, non-inscrit : ${intrus.status}`,
             empty.data.position === null && r.data.position?.notion_id === W.n2 && teacher.data.position === null && intrus.status === 403);
+    });
+
+    it("21. Conformité : Submission ne porte que son statut, la correction est dans SubmissionReview", async () => {
+        const extra = ["classroom_id", "ai_score", "ai_feedback", "reviewed_by", "reviewed_at", "grade_history"];
+        const polluted = db.current.table("submission").filter((s: any) => extra.some((k) => k in s));
+        const reviews = db.current.table("submissionReview");
+        observe("Champs écrits dans la collection submissions", "aucun champ de correction dans submissions ; corrections dans submission_reviews",
+            `${polluted.length} soumission(s) avec des champs de correction, ${reviews.length} correction(s) dans SubmissionReview`,
+            polluted.length === 0 && reviews.length > 0);
     });
 
     it("20. Ancienne copie sans classe : rattachée à la classe par l'enseignant", async () => {

@@ -96,7 +96,7 @@ import {
  *     description: >
  *       Valide la proposition de l'IA (`accept_ai`) ou fixe une note (`score`), puis passe la soumission
  *       en `GRADED`. Sur une soumission déjà notée, c'est une révision : l'ancienne note est conservée
- *       dans `grade_history`. Réservé à l'enseignant de la classe de la soumission.
+ *       dans `grade_history` (modèle SubmissionReview). Réservé à l'enseignant de la classe de la soumission.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -108,7 +108,7 @@ import {
  *             required: [submission_id]
  *             properties:
  *               submission_id: { type: string }
- *               classroom_id: { type: string, description: "Obligatoire si la soumission n'a pas de classe enregistrée" }
+ *               classroom_id: { type: string, description: "Obligatoire si la soumission n'a pas encore de correction (classe inconnue)" }
  *               accept_ai: { type: boolean, description: "Retenir la note proposée par l'IA" }
  *               score: { type: number, minimum: 0, description: "Note dans le barème de l'exercice" }
  *               feedback: { type: string, nullable: true }
@@ -151,11 +151,50 @@ async function isEnrolled(studentId: string, classroomId: string): Promise<boole
     return !!enrollment;
 }
 
-/** Champs réservés à l'enseignant : la proposition de l'IA n'est pas montrée à l'étudiant avant validation. */
-function forStudent<T extends Record<string, unknown>>(submission: T) {
-    const { ai_score, ai_feedback, reviewed_by, grade_history, ...rest } = submission;
-    void ai_score; void ai_feedback; void reviewed_by;
-    return { ...rest, revised: Array.isArray(grade_history) && grade_history.length > 0 };
+/** Correction d'une soumission (modèle SubmissionReview, propre au parcours étudiant). */
+type ReviewInfo = {
+    submission_id: string;
+    classroom_id: string;
+    ai_score: number | null;
+    ai_feedback: string | null;
+    reviewed_by: string | null;
+    reviewed_at: Date | null;
+    grade_history: unknown[];
+};
+
+/** Corrections des soumissions données, par identifiant de soumission. */
+async function reviewsBySubmission(submissionIds: string[]): Promise<Map<string, ReviewInfo>> {
+    if (submissionIds.length === 0) return new Map();
+    const reviews = await prisma.submissionReview.findMany({
+        where: { submission_id: { in: submissionIds } },
+        select: {
+            submission_id: true, classroom_id: true, ai_score: true, ai_feedback: true,
+            reviewed_by: true, reviewed_at: true, grade_history: true,
+        },
+    });
+    return new Map(reviews.map((r) => [r.submission_id, r]));
+}
+
+/** Vue enseignant : la soumission et le détail de sa correction, à plat. */
+function withReview<T extends Record<string, unknown>>(submission: T, review: ReviewInfo | null | undefined) {
+    return {
+        ...submission,
+        classroom_id: review?.classroom_id ?? null,
+        ai_score: review?.ai_score ?? null,
+        ai_feedback: review?.ai_feedback ?? null,
+        reviewed_by: review?.reviewed_by ?? null,
+        reviewed_at: review?.reviewed_at ?? null,
+        grade_history: review?.grade_history ?? [],
+    };
+}
+
+/**
+ * Vue étudiant : la proposition de l'IA n'est pas montrée avant validation. `revised` indique
+ * qu'une note déjà donnée a été remplacée (une simple validation d'une copie en attente ne compte pas).
+ */
+function forStudent<T extends Record<string, unknown>>(submission: T, review: ReviewInfo | null | undefined) {
+    const history = (review?.grade_history ?? []) as { status?: string | null }[];
+    return { ...submission, revised: history.some((h) => h.status && h.status !== "PENDING_REVIEW") };
 }
 
 export async function GET(request: NextRequest) {
@@ -202,8 +241,6 @@ export async function GET(request: NextRequest) {
                 where: {
                     student_id: { in: enrollments.map((e) => e.student_id) },
                     exercise_id: { in: exerciseIds },
-                    // Une tentative faite dans une autre classe ne concerne pas cet enseignant
-                    OR: [{ classroom_id: classroom.id }, { classroom_id: null }],
                     ...(review === "pending" && { score: null }),
                     ...(review === "graded" && { score: { not: null } }),
                 },
@@ -214,11 +251,15 @@ export async function GET(request: NextRequest) {
                 },
             });
 
+            const reviews = await reviewsBySubmission(submissions.map((s) => s.id));
             return successResponse("Soumissions de la classe récupérées", {
-                submissions: submissions.map((s) => ({
-                    ...s,
-                    ...gradingFields(s, s.exercise.settings, classroom!.pass_threshold),
-                })),
+                submissions: submissions
+                    // Une tentative corrigée dans une autre classe ne concerne pas cet enseignant
+                    .filter((s) => { const r = reviews.get(s.id); return !r || r.classroom_id === classroom!.id; })
+                    .map((s) => ({
+                        ...withReview(s, reviews.get(s.id)),
+                        ...gradingFields(s, s.exercise.settings, classroom!.pass_threshold),
+                    })),
             });
         }
 
@@ -265,9 +306,10 @@ export async function GET(request: NextRequest) {
         });
 
         const threshold = classroom?.pass_threshold ?? null;
+        const reviews = await reviewsBySubmission(submissions.map((s) => s.id));
         const data: Record<string, unknown> = {
             submissions: submissions.map((s) => ({
-                ...forStudent(s),
+                ...forStudent(s, reviews.get(s.id)),
                 ...gradingFields(s, s.exercise.settings, threshold),
             })),
         };
@@ -586,11 +628,21 @@ FORMAT JSON STRICT :
                 score,
                 feedback,
                 status,
-                classroom_id: classroom?.id ?? null,
-                ai_score: aiScore,
-                ai_feedback: aiFeedback,
             }
         });
+
+        // En classe, une copie en attente garde sa classe et la proposition de l'IA pour l'enseignant
+        if (status === "PENDING_REVIEW" && classroom) {
+            await prisma.submissionReview.create({
+                data: {
+                    submission_id: submission.id,
+                    classroom_id: classroom.id,
+                    ai_score: aiScore,
+                    ai_feedback: aiFeedback,
+                    grade_history: [],
+                },
+            });
+        }
 
         // Prévenir l'enseignant qu'une copie attend sa validation (sans bloquer la réponse)
         if (status === "PENDING_REVIEW" && classroom) {
@@ -610,7 +662,7 @@ FORMAT JSON STRICT :
 
         const grading = gradingFields(submission, exercise.settings, classroom?.pass_threshold ?? null);
         return successResponse("Réponse soumise", {
-            submission: { ...forStudent(submission), ...grading },
+            submission: { ...forStudent(submission, null), ...grading },
             result: {
                 score,
                 maxPoints,
@@ -669,12 +721,13 @@ export async function PATCH(request: NextRequest) {
             include: { exercise: { select: { id: true, title: true, type: true, settings: true } } },
         });
         if (!submission) return notFoundResponse("Soumission non trouvée");
+        const review = await prisma.submissionReview.findUnique({ where: { submission_id: submission.id } });
 
-        // Classe de la soumission ; une ancienne soumission sans classe se rattache à celle indiquée
-        if (submission.classroom_id && input.classroom_id && submission.classroom_id !== input.classroom_id) {
+        // Classe de la correction ; une soumission sans correction se rattache à la classe indiquée
+        if (review && input.classroom_id && review.classroom_id !== input.classroom_id) {
             return notFoundResponse("Soumission non trouvée dans cette classe");
         }
-        const classId = submission.classroom_id ?? input.classroom_id;
+        const classId = review?.classroom_id ?? input.classroom_id;
         if (!classId) return errorResponse("classroom_id est requis pour cette soumission", undefined, 400);
 
         const classroom = await prisma.classroom.findUnique({
@@ -684,7 +737,7 @@ export async function PATCH(request: NextRequest) {
         if (!classroom) return notFoundResponse("Classe non trouvée");
         if (classroom.teacher_id !== userId) return forbiddenResponse("Réservé à l'enseignant de la classe");
 
-        if (!submission.classroom_id) {
+        if (!review) {
             const belongs = (await isEnrolled(submission.student_id, classroom.id))
                 && (await classroomExerciseIds(classroom.id)).includes(submission.exercise_id);
             if (!belongs) return notFoundResponse("Soumission non trouvée dans cette classe");
@@ -696,10 +749,10 @@ export async function PATCH(request: NextRequest) {
         if (input.score !== undefined) {
             score = input.score;
         } else {
-            if (submission.ai_score === null || submission.ai_score === undefined) {
+            if (review?.ai_score === null || review?.ai_score === undefined) {
                 return errorResponse("Aucune proposition de l'IA à valider : indiquez une note", undefined, 400);
             }
-            score = submission.ai_score;
+            score = review.ai_score;
         }
         if (score > maxPoints) {
             return errorResponse(`La note doit être comprise entre 0 et ${maxPoints}`, undefined, 400);
@@ -708,7 +761,7 @@ export async function PATCH(request: NextRequest) {
 
         let feedback: string | null;
         if (input.feedback !== undefined) feedback = input.feedback || null;
-        else if (input.accept_ai && submission.ai_feedback) feedback = `🤖 (IA, validé par l'enseignant) ${submission.ai_feedback}`;
+        else if (input.accept_ai && review?.ai_feedback) feedback = `🤖 (IA, validé par l'enseignant) ${review.ai_feedback}`;
         else feedback = submission.status === "PENDING_REVIEW" || submission.score === null ? null : submission.feedback;
 
         const previousStatus = submission.status ?? (submission.score === null ? "PENDING_REVIEW" : "AUTO_GRADED");
@@ -717,23 +770,31 @@ export async function PATCH(request: NextRequest) {
 
         const updated = await prisma.submission.update({
             where: { id: submission.id },
-            data: {
-                score,
-                feedback,
-                status: "GRADED",
+            data: { score, feedback, status: "GRADED" },
+        });
+
+        // Historique : la note remplacée est conservée dans la correction
+        const previous = {
+            score: submission.score,
+            feedback: submission.feedback,
+            status: previousStatus,
+            changed_by: userId,
+            changed_at: now,
+            reason: input.reason ?? null,
+        };
+        const savedReview = await prisma.submissionReview.upsert({
+            where: { submission_id: submission.id },
+            create: {
+                submission_id: submission.id,
                 classroom_id: classroom.id,
                 reviewed_by: userId,
                 reviewed_at: now,
-                grade_history: {
-                    push: {
-                        score: submission.score,
-                        feedback: submission.feedback,
-                        status: previousStatus,
-                        changed_by: userId,
-                        changed_at: now,
-                        reason: input.reason ?? null,
-                    },
-                },
+                grade_history: [previous],
+            },
+            update: {
+                reviewed_by: userId,
+                reviewed_at: now,
+                grade_history: { push: previous },
             },
         });
 
@@ -753,7 +814,10 @@ export async function PATCH(request: NextRequest) {
         }
 
         return successResponse(isRevision ? "Note révisée" : "Note validée", {
-            submission: { ...updated, ...gradingFields(updated, submission.exercise.settings, classroom.pass_threshold) },
+            submission: {
+                ...withReview(updated, savedReview),
+                ...gradingFields(updated, submission.exercise.settings, classroom.pass_threshold),
+            },
             revision: isRevision,
         });
     } catch (error) {

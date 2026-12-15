@@ -697,23 +697,14 @@ model Exercise {
 model Submission {
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
   answers      Json // Réponses soumises
-  score        Float? // Note retenue ; null tant que la correction n'est pas validée
+  score        Float? // Note
   feedback     String? // Commentaire global
   submitted_at DateTime @default(now())
 
-  // Correction (parcours étudiant, P6). Invariant : score = null <=> status = PENDING_REVIEW.
+  // État de correction (parcours étudiant, P6). Invariant : score = null <=> PENDING_REVIEW.
   // null sur les soumissions antérieures à ce champ (déduire alors l'état de score).
-  status      SubmissionStatus?
-  // Classe dans laquelle la tentative a été faite (null : lecteur public, hors classe)
-  classroom_id String?  @db.ObjectId
-  // Proposition de l'IA pour les QRO/QROA, en attente de validation par l'enseignant
-  ai_score    Float?
-  ai_feedback String?
-  // Dernière validation ou révision par l'enseignant
-  reviewed_by String?   @db.ObjectId
-  reviewed_at DateTime?
-  // Notes précédentes, ajoutées à chaque validation ou révision
-  grade_history GradeChange[]
+  // Le détail de la correction (proposition de l'IA, historique) est dans SubmissionReview.
+  status SubmissionStatus?
 
   // Relations
   student_id String @db.ObjectId
@@ -723,8 +714,25 @@ model Submission {
   exercise    Exercise @relation(fields: [exercise_id], references: [id], onDelete: Cascade)
   @@index([student_id])
   @@index([exercise_id])
-  @@index([classroom_id, status])
   @@map("submissions")
+}
+
+/// Correction d'une soumission par l'enseignant (parcours étudiant, P6) : classe de la tentative,
+/// note proposée par l'IA pour les QRO/QROA, validation et historique des notes.
+/// Modèle propre au parcours : Submission ne porte que son statut.
+model SubmissionReview {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  submission_id String   @unique @db.ObjectId // Submission.id (une correction par soumission)
+  classroom_id  String   @db.ObjectId // classe dont l'enseignant corrige
+  ai_score      Float? // proposition de l'IA, en attente de validation
+  ai_feedback   String?
+  reviewed_by   String?  @db.ObjectId // dernier enseignant ayant validé ou révisé
+  reviewed_at   DateTime?
+  grade_history GradeChange[] // notes remplacées, à chaque validation ou révision
+  created_at    DateTime @default(now())
+
+  @@index([classroom_id])
+  @@map("submission_reviews")
 }
 
 // --- VERSIONING / REVISIONS ---

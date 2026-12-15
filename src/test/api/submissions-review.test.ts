@@ -9,6 +9,7 @@ const { mockPrisma, mockHf } = vi.hoisted(() => ({
         exercise: { findUnique: vi.fn(), findMany: vi.fn() },
         project: { findUnique: vi.fn() },
         submission: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+        submissionReview: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
         notification: { create: vi.fn() },
     },
     mockHf: { textGeneration: vi.fn() },
@@ -46,8 +47,18 @@ beforeEach(() => {
     mockPrisma.classroomProject.findMany.mockResolvedValue(classProjects);
     mockPrisma.exercise.findMany.mockResolvedValue([{ id: EX }]);
     mockPrisma.submission.count.mockResolvedValue(0);
-    mockPrisma.submission.create.mockImplementation(async ({ data }: any) => ({ id: SUB, submitted_at: new Date(), grade_history: [], ...data }));
+    mockPrisma.submission.create.mockImplementation(async ({ data }: any) => ({ id: SUB, submitted_at: new Date(), ...data }));
     mockPrisma.submission.update.mockImplementation(async ({ data }: any) => ({ id: SUB, student_id: STUDENT, ...data }));
+    mockPrisma.submissionReview.create.mockResolvedValue({});
+    mockPrisma.submissionReview.findMany.mockResolvedValue([]);
+    mockPrisma.submissionReview.findUnique.mockResolvedValue(null);
+    // upsert : renvoie la correction avec l'historique complété
+    mockPrisma.submissionReview.upsert.mockImplementation(async ({ create, update }: any) => {
+        const existing = await mockPrisma.submissionReview.findUnique();
+        return existing
+            ? { ...existing, ...update, grade_history: [...(existing.grade_history ?? []), update.grade_history.push] }
+            : create;
+    });
     mockPrisma.notification.create.mockResolvedValue({});
     mockHf.textGeneration.mockResolvedValue({ generated_text: '{"score": 7, "feedback": "Bonne explication, il manque le glucose."}' });
 });
@@ -59,9 +70,12 @@ describe("POST : proposition de note par l'IA en classe", () => {
         const body = await json(res);
 
         expect(res.status).toBe(201);
-        expect(mockPrisma.submission.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-            score: null, status: "PENDING_REVIEW", classroom_id: CLASS, ai_score: 7, ai_feedback: "Bonne explication, il manque le glucose.",
-        }) });
+        expect(mockPrisma.submission.create).toHaveBeenCalledWith({ data: expect.objectContaining({ score: null, status: "PENDING_REVIEW" }) });
+        // Submission ne porte que son statut : la classe et la proposition de l'IA vont dans SubmissionReview
+        expect(Object.keys(mockPrisma.submission.create.mock.calls[0][0].data).sort()).toEqual(["answers", "exercise_id", "feedback", "score", "status", "student_id"]);
+        expect(mockPrisma.submissionReview.create).toHaveBeenCalledWith({ data: {
+            submission_id: SUB, classroom_id: CLASS, ai_score: 7, ai_feedback: "Bonne explication, il manque le glucose.", grade_history: [],
+        } });
         expect(body.data.result).toMatchObject({ status: "PENDING_REVIEW", pendingReview: true, percent: null, passed: null });
         expect(body.data.submission.ai_score).toBeUndefined();
         expect(body.data.submission.ai_feedback).toBeUndefined();
@@ -90,7 +104,8 @@ describe("POST : proposition de note par l'IA en classe", () => {
         mockPrisma.exercise.findUnique.mockResolvedValue(qro);
         mockHf.textGeneration.mockRejectedValue(new Error("hors ligne"));
         await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: "Yaounde, la capitale" } }));
-        expect(mockPrisma.submission.create).toHaveBeenCalledWith({ data: expect.objectContaining({ score: null, status: "PENDING_REVIEW", ai_score: null }) });
+        expect(mockPrisma.submission.create).toHaveBeenCalledWith({ data: expect.objectContaining({ score: null, status: "PENDING_REVIEW" }) });
+        expect(mockPrisma.submissionReview.create).toHaveBeenCalledWith({ data: expect.objectContaining({ ai_score: null }) });
     });
 
     it("hors classe (lecteur public) : la note de l'IA s'applique directement", async () => {
@@ -98,6 +113,7 @@ describe("POST : proposition de note par l'IA en classe", () => {
         const body = await json(await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, answers: { text: "Yaounde, la capitale" } })));
         expect(body.data.result).toMatchObject({ score: 7, status: "AUTO_GRADED", percent: 70, passed: true });
         expect(mockPrisma.notification.create).not.toHaveBeenCalled();
+        expect(mockPrisma.submissionReview.create).not.toHaveBeenCalled();
     });
 
     it("refuse une classe à laquelle l'étudiant n'est pas inscrit, ou un exercice hors de ses cours", async () => {
@@ -111,36 +127,48 @@ describe("POST : proposition de note par l'IA en classe", () => {
 });
 
 describe("GET : percent et passed sur chaque soumission", () => {
-    it("historique de l'étudiant avec le seuil de la classe", async () => {
+    it("historique de l'étudiant avec le seuil de la classe, sans la proposition de l'IA", async () => {
         mockPrisma.submission.findMany.mockResolvedValue([
-            { id: "s1", student_id: STUDENT, exercise_id: EX, score: 5, status: "AUTO_GRADED", submitted_at: new Date(), ai_score: 5, grade_history: [], exercise: { settings: { points: 10 } } },
-            { id: "s2", student_id: STUDENT, exercise_id: EX, score: null, status: null, submitted_at: new Date(), grade_history: [], exercise: { settings: { points: 10 } } },
+            { id: "s1", student_id: STUDENT, exercise_id: EX, score: 5, status: "GRADED", submitted_at: new Date(), exercise: { settings: { points: 10 } } },
+            { id: "s2", student_id: STUDENT, exercise_id: EX, score: null, status: null, submitted_at: new Date(), exercise: { settings: { points: 10 } } },
+        ]);
+        // s1 : copie validée puis révisée (une note déjà donnée a été remplacée)
+        mockPrisma.submissionReview.findMany.mockResolvedValue([
+            { submission_id: "s1", classroom_id: CLASS, ai_score: 7, ai_feedback: "x", reviewed_by: TEACHER, reviewed_at: new Date(),
+              grade_history: [{ score: null, status: "PENDING_REVIEW" }, { score: 7, status: "GRADED" }] },
         ]);
         const body = await json(await GET(req("GET", `/api/submissions?exercise_id=${EX}&classroom_id=${CLASS}`, STUDENT)));
-        expect(body.data.submissions[0]).toMatchObject({ percent: 50, passed: false, passThreshold: 60, status: "AUTO_GRADED", revised: false });
+        expect(body.data.submissions[0]).toMatchObject({ percent: 50, passed: false, passThreshold: 60, status: "GRADED", revised: true });
         expect(body.data.submissions[0].ai_score).toBeUndefined();
-        expect(body.data.submissions[1]).toMatchObject({ percent: null, passed: null, status: "PENDING_REVIEW" });
+        expect(body.data.submissions[1]).toMatchObject({ percent: null, passed: null, status: "PENDING_REVIEW", revised: false });
     });
 
     it("avec project_id : progression du parcours", async () => {
         mockPrisma.project.findUnique.mockResolvedValue({ pr_id: "p", parts: [] });
         mockPrisma.exercise.findMany.mockResolvedValue([{ id: EX, title: "Q", type: "QCU", settings: { isBlocking: true }, notion_id: "n1" }]);
         mockPrisma.submission.findMany.mockResolvedValue([
-            { id: "s1", student_id: STUDENT, exercise_id: EX, score: 10, submitted_at: new Date(), grade_history: [], exercise: { settings: { isBlocking: true } } },
+            { id: "s1", student_id: STUDENT, exercise_id: EX, score: 10, submitted_at: new Date(), exercise: { settings: { isBlocking: true } } },
         ]);
         const body = await json(await GET(req("GET", "/api/submissions?project_id=p", STUDENT)));
         expect(body.data.progress.exercises[0]).toMatchObject({ exercise_id: EX, isCheckpoint: true, checkpointCleared: true });
     });
 
-    it("file de correction réservée à l'enseignant de la classe", async () => {
+    it("file de correction réservée à l'enseignant de la classe, avec la proposition de l'IA", async () => {
         expect((await GET(req("GET", `/api/submissions?review=pending&classroom_id=${CLASS}`, STUDENT))).status).toBe(403);
         expect((await GET(req("GET", "/api/submissions?review=pending", TEACHER))).status).toBe(400);
 
         mockPrisma.submission.findMany.mockResolvedValue([
-            { id: SUB, score: null, status: "PENDING_REVIEW", ai_score: 7, exercise: { settings: { points: 10 } }, student: { user_id: STUDENT } },
+            { id: SUB, score: null, status: "PENDING_REVIEW", exercise: { settings: { points: 10 } }, student: { user_id: STUDENT } },
+            { id: "autre", score: null, status: "PENDING_REVIEW", exercise: { settings: { points: 10 } }, student: { user_id: STUDENT } },
+        ]);
+        mockPrisma.submissionReview.findMany.mockResolvedValue([
+            { submission_id: SUB, classroom_id: CLASS, ai_score: 7, ai_feedback: "Bien.", reviewed_by: null, reviewed_at: null, grade_history: [] },
+            // tentative corrigée dans une autre classe : pas pour cet enseignant
+            { submission_id: "autre", classroom_id: "ffffffffffffffffffffffff", ai_score: 3, ai_feedback: null, reviewed_by: null, reviewed_at: null, grade_history: [] },
         ]);
         const body = await json(await GET(req("GET", `/api/submissions?review=pending&classroom_id=${CLASS}`, TEACHER)));
-        expect(body.data.submissions[0]).toMatchObject({ ai_score: 7, status: "PENDING_REVIEW" });
+        expect(body.data.submissions).toHaveLength(1);
+        expect(body.data.submissions[0]).toMatchObject({ id: SUB, ai_score: 7, ai_feedback: "Bien.", classroom_id: CLASS, status: "PENDING_REVIEW" });
         expect(mockPrisma.submission.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({ score: null, student_id: { in: [STUDENT] }, exercise_id: { in: [EX] } }),
         }));
@@ -148,53 +176,68 @@ describe("GET : percent et passed sur chaque soumission", () => {
 });
 
 describe("PATCH : validation et révision par l'enseignant", () => {
-    const pending = { id: SUB, student_id: STUDENT, exercise_id: EX, classroom_id: CLASS, score: null, feedback: "📝 …", status: "PENDING_REVIEW", ai_score: 7, ai_feedback: "Bien.", exercise: { id: EX, title: "Q", type: "QROA", settings: { points: 10 } } };
+    const pending = { id: SUB, student_id: STUDENT, exercise_id: EX, score: null, feedback: "📝 …", status: "PENDING_REVIEW", exercise: { id: EX, title: "Q", type: "QROA", settings: { points: 10 } } };
+    const review = { id: "r1", submission_id: SUB, classroom_id: CLASS, ai_score: 7, ai_feedback: "Bien.", reviewed_by: null, reviewed_at: null, grade_history: [] as unknown[] };
     const patch = (body: unknown, user = TEACHER) => PATCH(req("PATCH", "/api/submissions", user, body));
 
-    it("valide la proposition de l'IA", async () => {
+    it("valide la proposition de l'IA : note dans Submission, historique dans SubmissionReview", async () => {
         mockPrisma.submission.findUnique.mockResolvedValue(pending);
+        mockPrisma.submissionReview.findUnique.mockResolvedValue(review);
         const res = await patch({ submission_id: SUB, accept_ai: true });
         const body = await json(res);
         expect(res.status).toBe(200);
-        expect(body.data).toMatchObject({ revision: false, submission: { score: 7, status: "GRADED", percent: 70, passed: true } });
-        expect(mockPrisma.submission.update).toHaveBeenCalledWith({ where: { id: SUB }, data: expect.objectContaining({
-            score: 7, status: "GRADED", reviewed_by: TEACHER,
-            grade_history: { push: expect.objectContaining({ score: null, status: "PENDING_REVIEW", changed_by: TEACHER }) },
-        }) });
+        expect(body.data).toMatchObject({ revision: false, submission: { score: 7, status: "GRADED", percent: 70, passed: true, classroom_id: CLASS } });
+        expect(mockPrisma.submission.update).toHaveBeenCalledWith({ where: { id: SUB }, data: {
+            score: 7, feedback: "🤖 (IA, validé par l'enseignant) Bien.", status: "GRADED",
+        } });
+        expect(mockPrisma.submissionReview.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            where: { submission_id: SUB },
+            update: expect.objectContaining({ reviewed_by: TEACHER, grade_history: { push: expect.objectContaining({ score: null, status: "PENDING_REVIEW", changed_by: TEACHER }) } }),
+        }));
         expect(mockPrisma.notification.create).toHaveBeenCalledWith({ data: expect.objectContaining({ user_id: STUDENT, type: "SUBMISSION_GRADED" }) });
     });
 
     it("révise une note déjà validée et garde l'ancienne", async () => {
         mockPrisma.submission.findUnique.mockResolvedValue({ ...pending, score: 7, status: "GRADED", feedback: "Bien." });
+        mockPrisma.submissionReview.findUnique.mockResolvedValue({ ...review, grade_history: [{ score: null, status: "PENDING_REVIEW" }] });
         const body = await json(await patch({ submission_id: SUB, score: 5, reason: "Hors sujet partiel" }));
         expect(body.data.revision).toBe(true);
-        expect(mockPrisma.submission.update).toHaveBeenCalledWith({ where: { id: SUB }, data: expect.objectContaining({
-            score: 5, feedback: "Bien.",
-            grade_history: { push: expect.objectContaining({ score: 7, status: "GRADED", reason: "Hors sujet partiel" }) },
-        }) });
+        expect(body.data.submission.grade_history).toHaveLength(2);
+        expect(mockPrisma.submission.update).toHaveBeenCalledWith({ where: { id: SUB }, data: { score: 5, feedback: "Bien.", status: "GRADED" } });
+        expect(mockPrisma.submissionReview.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            update: expect.objectContaining({ grade_history: { push: expect.objectContaining({ score: 7, status: "GRADED", reason: "Hors sujet partiel" }) } }),
+        }));
         expect(mockPrisma.notification.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: "GRADE_REVISED" }) });
     });
 
     it("refuse une note hors barème, sans note, ou sans proposition à valider", async () => {
-        mockPrisma.submission.findUnique.mockResolvedValue({ ...pending, ai_score: null });
+        mockPrisma.submission.findUnique.mockResolvedValue(pending);
+        mockPrisma.submissionReview.findUnique.mockResolvedValue({ ...review, ai_score: null });
         expect((await patch({ submission_id: SUB, score: 11 })).status).toBe(400);
         expect((await patch({ submission_id: SUB, score: -1 })).status).toBe(400);
         expect((await patch({ submission_id: SUB })).status).toBe(400);
         expect((await patch({ submission_id: SUB, accept_ai: true })).status).toBe(400);
         expect(mockPrisma.submission.update).not.toHaveBeenCalled();
+        expect(mockPrisma.submissionReview.upsert).not.toHaveBeenCalled();
     });
 
     it("réservé à l'enseignant de la classe de la soumission", async () => {
         mockPrisma.submission.findUnique.mockResolvedValue(pending);
+        mockPrisma.submissionReview.findUnique.mockResolvedValue(review);
         expect((await patch({ submission_id: SUB, score: 5 }, STUDENT)).status).toBe(403);
         expect((await patch({ submission_id: SUB, score: 5, classroom_id: "ffffffffffffffffffffffff" })).status).toBe(404);
         expect(mockPrisma.submission.update).not.toHaveBeenCalled();
     });
 
-    it("une ancienne soumission sans classe se rattache à la classe indiquée si elle en fait partie", async () => {
-        mockPrisma.submission.findUnique.mockResolvedValue({ ...pending, classroom_id: null, status: null });
+    it("une soumission sans correction se rattache à la classe indiquée si elle en fait partie", async () => {
+        mockPrisma.submission.findUnique.mockResolvedValue({ ...pending, status: null });
+        mockPrisma.submissionReview.findUnique.mockResolvedValue(null);
         expect((await patch({ submission_id: SUB, score: 5 })).status).toBe(400);
-        expect((await patch({ submission_id: SUB, score: 5, classroom_id: CLASS })).status).toBe(200);
+        const ok = await patch({ submission_id: SUB, score: 5, classroom_id: CLASS });
+        expect(ok.status).toBe(200);
+        expect(mockPrisma.submissionReview.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            create: expect.objectContaining({ submission_id: SUB, classroom_id: CLASS }),
+        }));
         mockPrisma.enrollment.findUnique.mockResolvedValueOnce(null);
         expect((await patch({ submission_id: SUB, score: 5, classroom_id: CLASS })).status).toBe(404);
     });
