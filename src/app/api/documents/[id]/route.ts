@@ -152,6 +152,7 @@ export async function GET(_request: NextRequest, context: RouteParams) {
                     part_title: part.part_title,
                     part_number: part.part_number,
                     part_intro: part.part_intro,
+                    objectives: part.objectives ?? [],
                     exercises: partExs,
                     chapters: part.chapters.map((chapter) => {
                         const chapExs = allExercises.filter(ex => ex.chapter_id === chapter.chapter_id);
@@ -159,6 +160,7 @@ export async function GET(_request: NextRequest, context: RouteParams) {
                             chapter_id: chapter.chapter_id,
                             chapter_title: chapter.chapter_title,
                             chapter_number: chapter.chapter_number,
+                            objectives: chapter.objectives ?? [],
                             exercises: chapExs,
                             paragraphs: chapter.paragraphs.map((paragraph) => {
                                 const paraExs = allExercises.filter(ex => ex.para_id === paragraph.para_id);

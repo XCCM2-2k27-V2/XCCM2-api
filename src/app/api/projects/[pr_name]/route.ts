@@ -190,7 +190,7 @@ export async function GET(
         return successResponse("Projet récupéré avec succès", {
             project: {
                 ...project,
-                user_role: isOwner ? 'OWNER' : 'GUEST', // Optionnel: pour aider le front
+                user_role: isOwner ? 'OWNER' : collaborationRole, // EDITOR | COMMENTATOR | VIEWER (lecture seule côté front pour VIEWER)
                 collaboration_role: collaborationRole, // Module 8 : OWNER | EDITOR | COMMENTATOR | VIEWER
             }
         });

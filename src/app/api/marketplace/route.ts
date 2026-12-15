@@ -5,6 +5,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { sanitizeMarketplaceContent } from "@/utils/sanitize-html";
 import {
     successResponse,
     errorResponse,
@@ -157,7 +158,8 @@ export async function POST(request: NextRequest) {
                 title,
                 description,
                 price: price || 0,
-                content,
+                // Contenu affiché chez les autres utilisateurs : assaini avant enregistrement (XSS).
+                content: sanitizeMarketplaceContent(content) as typeof content,
                 tags: tags || [],
                 category,
                 seller_id: userId,

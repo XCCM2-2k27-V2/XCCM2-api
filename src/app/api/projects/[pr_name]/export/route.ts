@@ -70,6 +70,7 @@ import fs from "fs";
 import path from "path";
 import { getProjectForExport, generateDocument } from "@/lib/document-service";
 import { generateImscc } from "@/lib/imscc-generator";
+import { DEFAULT_EXPORT_LAYOUT, type ExportLayout } from "@/types/document.types";
 import { errorResponse, notFoundResponse } from "@/utils/api-response";
 import type { DocumentFormat } from "@/types/document.types";
 
@@ -103,6 +104,22 @@ export async function GET(request: NextRequest, context: RouteParams) {
             return errorResponse("Format invalide. Utilisez 'pdf', 'docx' ou 'imscc'", undefined, 400);
         }
         const format = requestedFormat as DocumentFormat;
+
+        // Options de mise en page (par défaut : A4, portrait, marges normales)
+        const pageSize = searchParams.get("pageSize") || DEFAULT_EXPORT_LAYOUT.pageSize;
+        const orientation = searchParams.get("orientation") || DEFAULT_EXPORT_LAYOUT.orientation;
+        const margins = searchParams.get("margins") || DEFAULT_EXPORT_LAYOUT.margins;
+
+        if (!["A4", "Letter"].includes(pageSize)) {
+            return errorResponse("Taille de page invalide. Utilisez 'A4' ou 'Letter'.", undefined, 400);
+        }
+        if (!["portrait", "landscape"].includes(orientation)) {
+            return errorResponse("Orientation invalide. Utilisez 'portrait' ou 'landscape'.", undefined, 400);
+        }
+        if (!["narrow", "normal", "wide"].includes(margins)) {
+            return errorResponse("Marges invalides. Utilisez 'narrow', 'normal' ou 'wide'.", undefined, 400);
+        }
+        const layout = { pageSize, orientation, margins } as ExportLayout;
 
         // Vérifie que le projet existe et appartient à l'utilisateur ou qu'il y est invité
         const project = await prisma.project.findFirst({
@@ -161,7 +178,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
         // Génère le document
         let documentStream;
         try {
-            documentStream = await generateDocument(projectData, format);
+            documentStream = await generateDocument(projectData, format, layout);
         } catch (genError: any) {
             console.error(`❌ [Export] Error in generateDocument (${format}):`, genError);
             return errorResponse(

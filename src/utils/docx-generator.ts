@@ -14,16 +14,24 @@ import {
     PageBreak,
     ImageRun,
     ExternalHyperlink,
+    PageOrientation,
 } from "docx";
 import type { ProjectForExport } from "@/types/document.types";
 import { parseMarkdownToSegments, htmlToPlainText } from "./markdown-parser";
+import { DEFAULT_EXPORT_LAYOUT, MARGIN_CM, type ExportLayout } from "@/types/document.types";
+
+// Dimensions des pages en twips (1 cm = 567 twips), en portrait
+const PAGE_TWIPS = {
+    A4: { width: 11906, height: 16838 },
+    Letter: { width: 12240, height: 15840 },
+} as const;
 
 /**
  * Génère un document DOCX à partir d'un projet
  * @param project - Projet avec toute sa structure
  * @returns Buffer du document DOCX
  */
-export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
+export async function generateDOCX(project: ProjectForExport, layout: ExportLayout = DEFAULT_EXPORT_LAYOUT): Promise<Buffer> {
     const coverPage: Paragraph[] = [];
 
     // Ajout de l'image de couverture si présente
@@ -214,6 +222,21 @@ export async function generateDOCX(project: ProjectForExport): Promise<Buffer> {
     const doc = new Document({
         sections: [
             {
+                properties: {
+                    page: {
+                        size: {
+                            width: PAGE_TWIPS[layout.pageSize].width,
+                            height: PAGE_TWIPS[layout.pageSize].height,
+                            orientation: layout.orientation === "landscape" ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT,
+                        },
+                        margin: {
+                            top: Math.round(MARGIN_CM[layout.margins] * 567),
+                            right: Math.round(MARGIN_CM[layout.margins] * 567),
+                            bottom: Math.round(MARGIN_CM[layout.margins] * 567),
+                            left: Math.round(MARGIN_CM[layout.margins] * 567),
+                        },
+                    },
+                },
                 children: [...coverPage, tableOfContents, ...content],
             },
         ],
