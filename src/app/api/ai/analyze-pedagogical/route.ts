@@ -51,8 +51,12 @@
  */
 import { NextResponse } from 'next/server';
 import { SocraticReviewer } from '../../../../ai/socraticReviewer';
+import { guardAiRoute } from '@/lib/rateLimit';
 
 export async function POST(req: Request) {
+  const blocked = await guardAiRoute(req, 'analyze-pedagogical');
+  if (blocked) return blocked;
+
     try {
         const body = await req.json();
         const { text, notionId } = body;

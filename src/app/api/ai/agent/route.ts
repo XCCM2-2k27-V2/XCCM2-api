@@ -3,6 +3,7 @@
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
+import { guardAiRoute } from '@/lib/rateLimit';
 import {
   AGENT_PERFORMANCE_SUFFIX,
   AGENT_SYSTEM_PROMPT,
@@ -84,6 +85,9 @@ function buildExercisePassPrompt(
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
+  const blocked = await guardAiRoute(req, 'agent');
+  if (blocked) return blocked;
+
 
   try {
     const { messages, context } = await req.json();

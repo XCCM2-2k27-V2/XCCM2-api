@@ -8,6 +8,7 @@
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
+import { guardAiRoute } from '@/lib/rateLimit';
 import {
   EDITOR_CHAT_PROMPT,
   buildContextBlock,
@@ -19,6 +20,9 @@ import {
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  const blocked = await guardAiRoute(req, 'editor');
+  if (blocked) return blocked;
+
   try {
     const { messages, context } = await req.json();
 

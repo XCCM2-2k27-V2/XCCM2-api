@@ -122,6 +122,7 @@ import {
 } from "@/utils/api-response";
 import { z, ZodError } from "zod";
 import { rephraseNotion } from "@/lib/chatbot";
+import { enforceAiRateLimit } from "@/lib/rateLimit";
 
 /**
  * Type des paramètres de route (Next.js 15+ avec App Router)
@@ -172,6 +173,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
         // ... (Authentification et récupération params - inchangé)
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+        const limited = await enforceAiRateLimit(userId, "rephrase");
+        if (limited) return limited;
 
         const {
             pr_name: encodedPrName,

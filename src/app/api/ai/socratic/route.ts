@@ -1,5 +1,6 @@
 import { streamText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
+import { guardAiRoute } from '@/lib/rateLimit';
 import { SOCRATIC_SYSTEM_PROMPT, EDITOR_SECURITY_SUFFIX, sanitizeContextContent } from '@/lib/ai/prompts';
 
 export const maxDuration = 60;
@@ -39,6 +40,9 @@ const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
     ];
 
 export async function POST(req: Request) {
+  const blocked = await guardAiRoute(req, 'socratic');
+  if (blocked) return blocked;
+
   try {
     const { messages, context } = await req.json();
     const role = req.headers.get('x-user-role') || 'user';

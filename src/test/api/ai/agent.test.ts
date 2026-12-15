@@ -14,13 +14,18 @@ vi.mock('@ai-sdk/mistral', () => ({
   mistral: vi.fn(() => 'mistral-mock-model'),
 }));
 
+// Limite de débit : Redis simulé, compteur toujours sous la limite.
+vi.mock('@/lib/redis', () => ({
+  default: { incrWithTtl: vi.fn(async () => ({ count: 1, ttl: 600 })) },
+}));
+
 import { POST } from '@/app/api/ai/agent/route';
 
 function makeRequest(body: object) {
   return new Request('http://localhost:3000/api/ai/agent', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-user-id': 'user-1' },
   });
 }
 
