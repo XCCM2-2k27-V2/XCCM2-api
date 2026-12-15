@@ -7,6 +7,8 @@
 import { InvitationEmailData } from "@/types/invitation.types";
 import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
+import { type AppLocale, DEFAULT_LOCALE } from "@/lib/locale";
+import { emailMessages, escapeEmailHtml as esc, CONTACT_LINK_LABEL } from "@/lib/email-messages";
 
 /**
  * Configuration des emails
@@ -56,27 +58,28 @@ function getTransporter(): Transporter {
  * @param email - Email du nouveau abonné
  * @returns Promesse avec le résultat de l'envoi
  */
-export async function sendNewsletterConfirmation(email: string) {
+export async function sendNewsletterConfirmation(email: string, locale: AppLocale = DEFAULT_LOCALE) {
     try {
         const transporter = getTransporter();
+        const m = emailMessages(locale);
+        const contactUrl = `${process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_BASE_URL}/contact`;
 
         await transporter.sendMail({
             from: FROM_EMAIL,
             to: email,
-            subject: "Bienvenue sur notre newsletter !",
+            subject: m.newsletter.subject,
             html: `
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-                    <h2 style="color: #333;">Bienvenue sur notre newsletter !</h2>
+                    <h2 style="color: #333;">${m.newsletter.title}</h2>
                     <p style="color: #666; line-height: 1.6;">
-                        Merci de vous être abonné à notre newsletter. Vous recevrez désormais les dernières 
-                        actualités et mises à jour directement dans votre boîte mail.
+                        ${m.newsletter.body}
                     </p>
                     <p style="color: #666; line-height: 1.6;">
-                        Si vous avez des questions, n'hésitez pas à nous <a href="${process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_BASE_URL}/contact" style="color: #0066cc; text-decoration: none;">contacter</a>.
+                        ${m.newsletter.questions(`<a href="${contactUrl}" style="color: #0066cc; text-decoration: none;">${CONTACT_LINK_LABEL[locale] ?? CONTACT_LINK_LABEL.fr}</a>`)}
                     </p>
                     <hr style="border: none; border-top: 1px solid #ddd; margin: 30px 0;">
                     <p style="color: #999; font-size: 12px;">
-                        © ${new Date().getFullYear()} XCCM2. Tous droits réservés.
+                        © ${new Date().getFullYear()} XCCM2. ${m.rights}
                     </p>
                 </div>
             `,
@@ -99,36 +102,35 @@ export async function sendNewsletterConfirmation(email: string) {
 export async function sendContactConfirmation(
     email: string,
     name: string,
-    subject: string
+    subject: string,
+    locale: AppLocale = DEFAULT_LOCALE
 ) {
     try {
         const transporter = getTransporter();
+        const m = emailMessages(locale);
 
         await transporter.sendMail({
             from: FROM_EMAIL,
             to: email,
-            subject: `Réception de votre message : ${subject}`,
+            subject: m.contact.subject(subject),
             html: `
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-                    <h2 style="color: #333;">Nous avons reçu votre message</h2>
+                    <h2 style="color: #333;">${m.contact.title}</h2>
                     <p style="color: #666; line-height: 1.6;">
-                        Bonjour ${name},
+                        ${m.contact.hello(esc(name))}
                     </p>
                     <p style="color: #666; line-height: 1.6;">
-                        Merci de nous avoir contacté. Nous avons bien reçu votre message concernant 
-                        "<strong>${subject}</strong>" et nous allons l'examiner attentivement.
+                        ${m.contact.received(esc(subject))}
                     </p>
                     <p style="color: #666; line-height: 1.6;">
-                        Notre équipe technique vous répondra dans les plus brefs délais, généralement 
-                        dans les 24 heures.
+                        ${m.contact.delay}
                     </p>
                     <p style="color: #666; line-height: 1.6;">
-                        Cordialement,<br>
-                        L'équipe XCCM2
+                        ${m.contact.signature}
                     </p>
                     <hr style="border: none; border-top: 1px solid #ddd; margin: 30px 0;">
                     <p style="color: #999; font-size: 12px;">
-                        © ${new Date().getFullYear()} XCCM2. Tous droits réservés.
+                        © ${new Date().getFullYear()} XCCM2. ${m.rights}
                     </p>
                 </div>
             `,
@@ -167,14 +169,14 @@ export async function sendContactToTeam(
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
                     <h2 style="color: #333;">Nouveau message de contact</h2>
                     <div style="background-color: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;">
-                        <p style="margin: 5px 0;"><strong>De:</strong> ${name}</p>
-                        <p style="margin: 5px 0;"><strong>Email:</strong> ${email}</p>
-                        <p style="margin: 5px 0;"><strong>Sujet:</strong> ${subject}</p>
+                        <p style="margin: 5px 0;"><strong>De:</strong> ${esc(name)}</p>
+                        <p style="margin: 5px 0;"><strong>Email:</strong> ${esc(email)}</p>
+                        <p style="margin: 5px 0;"><strong>Sujet:</strong> ${esc(subject)}</p>
                         <p style="margin: 5px 0;"><strong>Date:</strong> ${new Date().toLocaleString('fr-FR')}</p>
                     </div>
                     <h3 style="color: #333; margin-top: 20px;">Message:</h3>
                     <p style="color: #666; line-height: 1.6; white-space: pre-wrap;">
-                        ${message}
+                        ${esc(message)}
                     </p>
                 </div>
             `,
@@ -193,14 +195,15 @@ export async function sendContactToTeam(
  * @param data - Données de l'invitation
  * @returns Contenu HTML de l'email
  */
-function generateInvitationEmailHTML(data: InvitationEmailData): string {
+function generateInvitationEmailHTML(data: InvitationEmailData, locale: AppLocale = DEFAULT_LOCALE): string {
+    const m = emailMessages(locale).invitation;
     return `
         <!DOCTYPE html>
-<html lang="fr">
+<html lang="${m.lang}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Invitation de projet</title>
+    <title>${m.pageTitle}</title>
 </head>
 <body style="margin: 0; padding: 0; background-color: #f7f7f9; font-family: 'Roboto', Helvetica, Arial, sans-serif;">
     <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f7f7f9; padding: 40px 10px;">
@@ -214,23 +217,23 @@ function generateInvitationEmailHTML(data: InvitationEmailData): string {
                                 <span style="color: #ffffff; line-height: 48px; font-size: 24px;">📨</span>
                             </div>
                             <h1 style="margin: 0; color: #1c1b1f; font-size: 24px; font-weight: 500; letter-spacing: 0.2px;">
-                                Nouvelle invitation
+                                ${m.title}
                             </h1>
                         </td>
                     </tr>
 
                     <tr>
                         <td style="padding: 0 40px 30px 40px; color: #49454f; font-size: 16px; line-height: 1.6;">
-                            <p style="margin: 0 0 20px 0;">Bonjour <strong>${data.guestFirstname}</strong>,</p>
+                            <p style="margin: 0 0 20px 0;">${m.hello(esc(data.guestFirstname))}</p>
                             <p style="margin: 0 0 24px 0;">
-                                <strong>${data.hostFirstname}</strong> vous propose de rejoindre son équipe sur la plateforme XCCM.
+                                ${m.proposal(esc(data.hostFirstname))}
                             </p>
 
                             <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #E1C2C9; border-radius: 12px;">
                                 <tr>
                                     <td style="padding: 24px;">
-                                        <span style="display: block; font-size: 11px; font-weight: 700; color: #49454f; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 8px;">Projet en attente</span>
-                                        <span style="display: block; font-size: 20px; font-weight: 600; color: #1c1b1f;">${data.projectName}</span>
+                                        <span style="display: block; font-size: 11px; font-weight: 700; color: #49454f; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 8px;">${m.pendingProject}</span>
+                                        <span style="display: block; font-size: 20px; font-weight: 600; color: #1c1b1f;">${esc(data.projectName)}</span>
                                     </td>
                                 </tr>
                             </table>
@@ -243,24 +246,24 @@ function generateInvitationEmailHTML(data: InvitationEmailData): string {
                                 <tr>
                                     <td align="center" bgcolor="#99334c" style="border-radius: 100px;">
                                         <a href="${data.invitationLink}" target="_blank" style="display: inline-block; padding: 16px 40px; font-size: 14px; font-weight: 600; color: #ffffff; text-decoration: none; text-transform: uppercase; letter-spacing: 1px;">
-                                            Voir l'invitation
+                                            ${m.cta}
                                         </a>
                                     </td>
                                 </tr>
                             </table>
                             <p style="margin-top: 24px; font-size: 12px; color: #79747e; max-width: 300px; line-height: 1.4;">
-                                En rejoignant ce projet, vous pourrez collaborer et modifier les contenus partagés.
+                                ${m.collaborate}
                             </p>
                         </td>
                     </tr>
 
                     <tr>
                         <td style="padding: 30px; background-color: #fafafb; border-top: 1px solid #eeeeee; text-align: center; color: #79747e; font-size: 12px;">
-                            <p style="margin: 0 0 8px 0; font-weight: 600;">XCCM — Plateforme Interculturelle</p>
-                            <p style="margin: 0;">Cet e-mail est destiné à ${data.guestEmail}</p>
+                            <p style="margin: 0 0 8px 0; font-weight: 600;">${m.platform}</p>
+                            <p style="margin: 0;">${m.intendedFor(esc(data.guestEmail))}</p>
                             <div style="margin-top: 20px; padding-top: 20px; border-top: 1px solid #eeeeee;">
                                 <p style="font-size: 10px; color: #79747e; opacity: 0.7;">
-                                    Si le bouton ne fonctionne pas, copiez ce lien :<br>
+                                    ${m.fallbackLink}<br>
                                     <span style="color: #99334c;">${data.invitationLink}</span>
                                 </p>
                             </div>
@@ -309,16 +312,19 @@ function generateInvitationEmailHTML(data: InvitationEmailData): string {
  * @param data - Données de l'invitation
  * @throws {Error} Si l'envoi échoue
  */
-export async function sendInvitationEmail(data: InvitationEmailData): Promise<void> {
+export async function sendInvitationEmail(
+    data: InvitationEmailData,
+    locale: AppLocale = DEFAULT_LOCALE
+): Promise<void> {
     try {
         const transporter = getTransporter();
 
         const mailOptions = {
             from: FROM_EMAIL,
             to: data.guestEmail,
-            subject: `Invitation sur le projet "${data.projectName}" - XCCM`,
+            subject: emailMessages(locale).invitation.subject(data.projectName),
             // text: generateInvitationEmailText(data),
-            html: generateInvitationEmailHTML(data),
+            html: generateInvitationEmailHTML(data, locale),
         };
 
         const info = await transporter.sendMail(mailOptions);
