@@ -1,0 +1,152 @@
+/**
+ * Base de données en mémoire pour simuler le parcours étudiant (P6) sans MongoDB.
+ *
+ * Elle répond aux appels Prisma utilisés par les routes testées (findUnique, findFirst,
+ * findMany, count, create, update) avec les filtres qu'elles emploient (égalité, null,
+ * in, not, OR, AND, clés composées) et suit les relations déclarées ci-dessous pour
+ * `select` et `include`. Les routes s'exécutent donc telles quelles, sur des données réelles.
+ */
+
+type Row = Record<string, any>;
+
+/** Clé primaire de chaque modèle. */
+const PRIMARY_KEY: Record<string, string> = {
+    user: "user_id", project: "pr_id", part: "part_id", chapter: "chapter_id",
+    paragraph: "para_id", notion: "notion_id", classroom: "id", enrollment: "id",
+    classroomProject: "id", exercise: "id", submission: "id", notification: "id",
+    learningActivity: "id",
+};
+
+/** Relations suivies par select / include : [modèle cible, champ local, champ cible, liste ?] */
+const RELATIONS: Record<string, Record<string, [string, string, string, boolean]>> = {
+    submission: { exercise: ["exercise", "exercise_id", "id", false], student: ["user", "student_id", "user_id", false] },
+    classroomProject: { project: ["project", "project_id", "pr_id", false] },
+    project: { parts: ["part", "pr_id", "parent_pr", true] },
+    part: { chapters: ["chapter", "part_id", "parent_part", true] },
+    chapter: { paragraphs: ["paragraph", "chapter_id", "parent_chapter", true], part: ["part", "parent_part", "part_id", false] },
+    paragraph: { notions: ["notion", "para_id", "parent_para", true], chapter: ["chapter", "parent_chapter", "chapter_id", false] },
+};
+
+/** Valeurs par défaut du schéma appliquées à la création. */
+const DEFAULTS: Record<string, () => Row> = {
+    submission: () => ({ submitted_at: new Date(), grade_history: [], status: null, classroom_id: null, ai_score: null, ai_feedback: null, reviewed_by: null, reviewed_at: null }),
+    notification: () => ({ created_at: new Date(), is_read: false }),
+    exercise: () => ({ order: 0, settings: {}, project_id: null, part_id: null, chapter_id: null, para_id: null, notion_id: null }),
+    learningActivity: () => ({ started_at: new Date(), last_seen: new Date(), duration_s: 0 }),
+};
+
+let counter = 0;
+export const newId = () => (++counter).toString(16).padStart(24, "a");
+
+function matchValue(value: any, cond: any): boolean {
+    if (cond === null) return value === null || value === undefined;
+    if (cond instanceof Date) return value instanceof Date && value.getTime() === cond.getTime();
+    if (typeof cond === "object" && !Array.isArray(cond)) {
+        if ("in" in cond) return cond.in.includes(value);
+        if ("not" in cond) return !matchValue(value, cond.not);
+        if ("equals" in cond) return matchValue(value, cond.equals);
+    }
+    return value === cond;
+}
+
+function matches(row: Row, where: Row | undefined): boolean {
+    if (!where) return true;
+    return Object.entries(where).every(([key, cond]) => {
+        if (key === "OR") return (cond as Row[]).some((w) => matches(row, w));
+        if (key === "AND") return (cond as Row[]).every((w) => matches(row, w));
+        // clé composée Prisma : student_id_classroom_id: { student_id, classroom_id }
+        if (cond && typeof cond === "object" && !(cond instanceof Date) && !("in" in cond) && !("not" in cond) && !("equals" in cond) && !(key in row)) {
+            return matches(row, cond);
+        }
+        return matchValue(row[key], cond);
+    });
+}
+
+export class MemoryDb {
+    tables: Record<string, Row[]> = {};
+
+    table(model: string): Row[] {
+        return (this.tables[model] ??= []);
+    }
+
+    insert(model: string, data: Row): Row {
+        const pk = PRIMARY_KEY[model];
+        const row = { ...(DEFAULTS[model]?.() ?? {}), ...data };
+        if (!row[pk]) row[pk] = newId();
+        this.table(model).push(row);
+        return row;
+    }
+
+    /** Applique select / include à une ligne, en suivant les relations. */
+    private shape(model: string, row: Row, args: Row = {}): Row {
+        const relations = RELATIONS[model] ?? {};
+        const resolve = (name: string, sub: any) => {
+            const [target, localKey, targetKey, many] = relations[name];
+            const found = this.table(target).filter((r) => r[targetKey] === row[localKey]);
+            const nested = sub === true ? {} : sub;
+            if (many) {
+                const list = found.filter((r) => matches(r, nested.where));
+                return list.map((r) => this.shape(target, r, nested));
+            }
+            return found[0] ? this.shape(target, found[0], nested) : null;
+        };
+        if (args.select) {
+            const out: Row = {};
+            for (const [key, sub] of Object.entries(args.select)) {
+                if (!sub) continue;
+                out[key] = relations[key] ? resolve(key, sub) : row[key];
+            }
+            return out;
+        }
+        const out: Row = { ...row };
+        for (const [key, sub] of Object.entries(args.include ?? {})) {
+            if (sub && relations[key]) out[key] = resolve(key, sub);
+        }
+        return out;
+    }
+
+    private sort(rows: Row[], orderBy: any): Row[] {
+        if (!orderBy) return rows;
+        const [[key, dir]] = Object.entries(Array.isArray(orderBy) ? orderBy[0] : orderBy) as [string, string][];
+        return [...rows].sort((a, b) => {
+            const av = a[key] instanceof Date ? a[key].getTime() : a[key];
+            const bv = b[key] instanceof Date ? b[key].getTime() : b[key];
+            return (av < bv ? -1 : av > bv ? 1 : 0) * (dir === "desc" ? -1 : 1);
+        });
+    }
+
+    /** Client imitant l'API de Prisma, modèle par modèle. */
+    client(): any {
+        const model = (name: string) => ({
+            findUnique: async (args: Row) => {
+                const row = this.table(name).find((r) => matches(r, args.where));
+                return row ? this.shape(name, row, args) : null;
+            },
+            findFirst: async (args: Row = {}) => {
+                const row = this.sort(this.table(name).filter((r) => matches(r, args.where)), args.orderBy)[0];
+                return row ? this.shape(name, row, args) : null;
+            },
+            findMany: async (args: Row = {}) =>
+                this.sort(this.table(name).filter((r) => matches(r, args.where)), args.orderBy).map((r) => this.shape(name, r, args)),
+            count: async (args: Row = {}) => this.table(name).filter((r) => matches(r, args.where)).length,
+            create: async (args: Row) => this.shape(name, this.insert(name, args.data), args),
+            update: async (args: Row) => {
+                const row = this.table(name).find((r) => matches(r, args.where));
+                if (!row) throw new Error(`${name} introuvable`);
+                for (const [key, value] of Object.entries(args.data)) {
+                    if (value && typeof value === "object" && "push" in (value as Row)) {
+                        row[key] = [...(row[key] ?? []), (value as Row).push];
+                    } else if (value && typeof value === "object" && "set" in (value as Row)) {
+                        row[key] = (value as Row).set;
+                    } else if (value && typeof value === "object" && "increment" in (value as Row)) {
+                        row[key] = (row[key] ?? 0) + (value as Row).increment;
+                    } else {
+                        row[key] = value;
+                    }
+                }
+                return this.shape(name, row, args);
+            },
+        });
+        return new Proxy({}, { get: (_t, prop: string) => model(prop) });
+    }
+}
