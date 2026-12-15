@@ -12,6 +12,7 @@ import {
     notFoundResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { linksBetweenNotions } from "@/lib/notion-links";
 
 type RouteParams = {
     params: Promise<{ pr_name: string }>;
@@ -25,7 +26,7 @@ type RouteParams = {
  *     tags:
  *       - Projects
  *     summary: Récupérer la structure complète du projet
- *     description: Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel.
+ *     description: "Retourne l'arborescence complète (Parties > Chapitres > Paragraphes > Notions) en un seul appel, ainsi que les mentions entre notions (data.links = [{ source_id, target_id, broken }], broken = notion cible supprimée)."
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -95,6 +96,10 @@ export async function GET(request: NextRequest, context: RouteParams) {
             }
         });
 
+        // Graphe de connaissances : mentions entre notions, lues dans le contenu chargé
+        const notions = parts.flatMap(p => p.chapters.flatMap(c => c.paragraphs.flatMap(para => para.notions)));
+        const links = linksBetweenNotions(notions);
+
         const result = {
             project: {
                 pr_id: project.pr_id,
@@ -105,6 +110,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
                 is_published: project.is_published,
             },
             structure: parts,
+            links,
             count: {
                 parts: parts.length,
                 chapters: parts.reduce((sum, p) => sum + p.chapters.length, 0),

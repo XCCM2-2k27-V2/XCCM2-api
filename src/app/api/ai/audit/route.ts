@@ -44,8 +44,12 @@ import { generateText } from "ai";
 import { mistral } from "@ai-sdk/mistral";
 import { successResponse, serverErrorResponse, errorResponse } from "@/utils/api-response";
 import { verifyToken } from "@/lib/auth";
+import { guardAiRoute } from "@/lib/rateLimit";
 
 export async function POST(request: NextRequest) {
+    const blocked = await guardAiRoute(request, "audit");
+    if (blocked) return blocked;
+
     try {
         const authHeader = request.headers.get("Authorization");
         if (!authHeader) return errorResponse("Authentification requise", undefined, 401);

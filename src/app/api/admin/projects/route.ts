@@ -26,6 +26,11 @@ export async function GET(request: NextRequest) {
     try {
         const userRole = request.headers.get("x-user-role");
 
+        // Liste de TOUS les projets de la plateforme : réservée aux administrateurs.
+        if (userRole?.toLowerCase() !== "admin") {
+            return errorResponse("Accès refusé", undefined, 403);
+        }
+
         const projects = await prisma.project.findMany({
             include: {
                 owner: {

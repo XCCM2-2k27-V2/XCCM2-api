@@ -81,6 +81,7 @@ import {
     serverErrorResponse,
 } from "@/utils/api-response";
 import { sendContactConfirmation, sendContactToTeam } from "@/lib/email";
+import { DEFAULT_LOCALE, localeFromAcceptLanguage } from "@/lib/locale";
 import { ZodError } from "zod";
 
 /**
@@ -102,7 +103,8 @@ export async function POST(request: NextRequest) {
             sendContactConfirmation(
                 validatedData.email,
                 validatedData.name,
-                validatedData.subject
+                validatedData.subject,
+                localeFromAcceptLanguage(request.headers.get("accept-language")) ?? DEFAULT_LOCALE
             ),
             sendContactToTeam(
                 validatedData.email,

@@ -168,6 +168,8 @@ export async function GET(
 
         // Si pas propriétaire, vérifier l'invitation
         let isInvited = false;
+        // Rôle de l'invité (EDITOR ou VIEWER) : le front passe l'éditeur en lecture seule pour VIEWER
+        let invitedRole: string | null = null;
         if (!isOwner) {
             const invitation = await prisma.invitation.findFirst({
                 where: {
@@ -177,6 +179,7 @@ export async function GET(
                 }
             });
             isInvited = !!invitation;
+            invitedRole = invitation?.role ?? null;
         }
 
         if (!isOwner && !isInvited) {
@@ -188,7 +191,7 @@ export async function GET(
         return successResponse("Projet récupéré avec succès", {
             project: {
                 ...project,
-                user_role: isOwner ? 'OWNER' : 'GUEST' // Optionnel: pour aider le front
+                user_role: isOwner ? 'OWNER' : (invitedRole ?? 'EDITOR')
             }
         });
     } catch (error) {
