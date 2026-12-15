@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import { sanitizeRichHtml } from "./sanitize-html";
 
 /**
  * Schéma de validation pour l'inscription d'un utilisateur
@@ -142,6 +143,7 @@ export const createPartSchema = z.object({
     part_intro: z
         .string()//.max(1000, "L'introduction ne peut pas dépasser 1000 caractères")
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     part_number: z
@@ -164,6 +166,7 @@ export const updatePartSchema = z.object({
     part_intro: z
         .string()//.max(1000, "L'introduction ne peut pas dépasser 1000 caractères")
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     part_number: z
@@ -191,6 +194,7 @@ export const createChapterSchema = z.object({
     chapter_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     chapter_number: z
@@ -213,6 +217,7 @@ export const updateChapterSchema = z.object({
     chapter_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     chapter_number: z
@@ -240,6 +245,7 @@ export const createParagraphSchema = z.object({
     para_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     para_number: z
@@ -262,6 +268,7 @@ export const updateParagraphSchema = z.object({
     para_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     para_number: z
@@ -293,7 +300,8 @@ export const createNotionSchema = z.object({
 
     notion_content: z
         .string()
-        .trim(),
+        .trim()
+        .transform(sanitizeRichHtml),
 });
 
 /**
@@ -316,6 +324,7 @@ export const updateNotionSchema = z.object({
     notion_content: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 }).refine(
     (data) => data.notion_name || data.notion_number || data.notion_content,
