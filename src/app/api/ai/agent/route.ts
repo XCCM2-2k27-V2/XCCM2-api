@@ -1,3 +1,4 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 /**
  * Agent IA — construction autonome de cours et d'exercices
  */
@@ -84,6 +85,9 @@ function buildExercisePassPrompt(
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
+  const blocked = await guardAiRoute(req, 'agent');
+  if (blocked) return blocked;
+
 
   try {
     const { messages, context } = await req.json();

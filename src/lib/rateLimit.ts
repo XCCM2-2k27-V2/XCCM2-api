@@ -104,6 +104,25 @@ export async function enforceAiRateLimit(
 }
 
 /**
+ * Garde commune des routes IA : utilisateur authentifié, puis limite de débit.
+ * Le middleware pose x-user-id sur toutes les routes /api protégées ; son absence
+ * signifie un appel qui a contourné le middleware.
+ *
+ *     const blocked = await guardAiRoute(req, "editor");
+ *     if (blocked) return blocked;
+ *
+ * @returns Une réponse 401 ou 429 prête à renvoyer, ou null si l'appel est autorisé
+ */
+export async function guardAiRoute(
+    request: Request,
+    action: string
+): Promise<NextResponse<ApiErrorResponse> | null> {
+    const userId = request.headers.get("x-user-id");
+    if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+    return enforceAiRateLimit(userId, action);
+}
+
+/**
  * Extrait l'IP réelle depuis les headers (Vercel, Railway, proxies)
  */
 export function getClientIp(request: Request): string {
