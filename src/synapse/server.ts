@@ -9,6 +9,7 @@ import {
     isYDocEffectivelyEmpty,
     hasSubstantialHtml,
 } from '../lib/ydoc-seed.js';
+import { recordNotionEdit } from '../lib/granule-history.js';
 
 /**
  * Synapse Server - Hocuspocus implementation for real-time collaboration
@@ -158,6 +159,18 @@ console.log('[Synapse] ENV check:', {
     PORT: process.env.PORT ?? 'undefined (using fallback)',
 });
 
+// Module 8 : auteurs des modifications reçues depuis le dernier enregistrement de chaque document,
+// pour attribuer l'historique (« qui a fait quoi ») à la bonne personne.
+const pendingEditors = new Map<string, Map<string, number>>();
+
+function takeMainEditor(documentName: string): string | null {
+    const editors = pendingEditors.get(documentName);
+    pendingEditors.delete(documentName);
+    if (!editors || editors.size === 0) return null;
+    // Plusieurs personnes dans la même fenêtre d'enregistrement : la plus active est retenue.
+    return [...editors.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
 const server = new Server({
     port: Number(PORT),
     address: '0.0.0.0',
@@ -230,6 +243,14 @@ const server = new Server({
         }
     },
 
+    async onChange(data) {
+        const userId = (data.context as { user?: { id?: string } } | undefined)?.user?.id;
+        if (!userId || !data.documentName.startsWith('notion-')) return;
+        const editors = pendingEditors.get(data.documentName) ?? new Map<string, number>();
+        editors.set(userId, (editors.get(userId) ?? 0) + 1);
+        pendingEditors.set(data.documentName, editors);
+    },
+
     async onLoadDocument(data) {
         const { documentName } = data;
         console.log(`[Synapse] Loading document: ${documentName}`);
@@ -298,17 +319,16 @@ const server = new Server({
 
             if (documentName.startsWith('notion-')) {
                 const notionId = documentName.replace('notion-', '');
+                const existing = await prisma.notion.findUnique({
+                    where: { notion_id: notionId },
+                    select: { notion_content: true },
+                });
                 // Ne pas écraser un HTML/restore substantiel avec un CRDT vide
                 // (race déconnexion après restore, ou éditeur monté avant sync).
-                if (ydocEmpty) {
-                    const existing = await prisma.notion.findUnique({
-                        where: { notion_id: notionId },
-                        select: { notion_content: true },
-                    });
-                    if (hasSubstantialHtml(existing?.notion_content)) {
-                        console.log(`[Synapse] Skip empty ydoc over substantial HTML: ${documentName}`);
-                        return;
-                    }
+                if (ydocEmpty && hasSubstantialHtml(existing?.notion_content)) {
+                    console.log(`[Synapse] Skip empty ydoc over substantial HTML: ${documentName}`);
+                    pendingEditors.delete(documentName);
+                    return;
                 }
                 await prisma.notion.update({
                     where: { notion_id: notionId },
@@ -317,6 +337,16 @@ const server = new Server({
                         ...(html != null ? { notion_content: html } : {}),
                     } as any,
                 });
+                // Historique (Module 8) : non bloquant, une erreur ici ne doit pas faire échouer l'enregistrement
+                const editorId = takeMainEditor(documentName);
+                if (editorId && html != null && existing) {
+                    recordNotionEdit(prisma, {
+                        notionId,
+                        authorId: editorId,
+                        before: existing.notion_content ?? '',
+                        after: html,
+                    }).catch((err) => console.error(`[Synapse] Historique non enregistré pour ${documentName}:`, err));
+                }
             } else if (documentName.startsWith('part-')) {
                 const partId = documentName.replace('part-', '');
                 if (ydocEmpty) {
@@ -358,8 +388,15 @@ const server = new Server({
 
             console.log(`[Synapse] ✅ Stored ${documentName}`);
         } catch (error) {
+            // Le granule a été supprimé ou recréé (restauration de version, suppression,
+            // réinitialisation) pendant qu'un éditeur l'avait ouvert : rien à enregistrer.
+            if ((error as { code?: string })?.code === 'P2025') {
+                console.warn(`[Synapse] ⚠️ ${documentName} n'existe plus, enregistrement ignoré.`);
+                return;
+            }
+            // Ne pas relancer : l'erreur ne serait pas interceptée et arrêterait
+            // le serveur de collaboration pour tous les utilisateurs.
             console.error(`[Synapse] Error storing document ${documentName}:`, error);
-            throw error;
         }
     },
 

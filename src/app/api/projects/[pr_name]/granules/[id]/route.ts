@@ -7,6 +7,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { recordNotionEdit } from "@/lib/granule-history";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
 import {
@@ -200,61 +201,17 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     data: notionUpdate,
                 });
 
-                // Historique partagé : project_id = projet réel de la notion (pas un homonyme)
+                // Historique (Module 8) : avant → après, attribué à l'auteur ; les sauvegardes
+                // rapprochées d'un même auteur sont regroupées (voir lib/granule-history).
                 if (newContent !== undefined) {
-                    const lastRevision = await prisma.granuleRevision.findFirst({
-                        where: { notion_id: id },
-                        orderBy: { created_at: "desc" },
-                        select: { author_id: true, content_after: true },
+                    recordNotionEdit(prisma, {
+                        notionId: id,
+                        authorId: userId,
+                        before: contentBefore ?? '',
+                        after: newContent,
+                    }).catch((err: unknown) => {
+                        console.error("[granule/PATCH] Révision non enregistrée :", err);
                     });
-
-                    const contentChanged = newContent !== contentBefore;
-                    const authorChanged  = !lastRevision || lastRevision.author_id !== userId;
-                    // Enregistrer tout changement de contenu, quel que soit l'auteur
-                    const shouldRecord = contentChanged
-                        || (authorChanged && newContent !== (lastRevision?.content_after ?? null));
-
-                    if (shouldRecord) {
-                        const notionProject = await prisma.notion.findUnique({
-                            where: { notion_id: id },
-                            select: {
-                                paragraph: {
-                                    select: {
-                                        chapter: {
-                                            select: { part: { select: { parent_pr: true } } },
-                                        },
-                                    },
-                                },
-                            },
-                        });
-                        const realProjectId =
-                            notionProject?.paragraph?.chapter?.part?.parent_pr ?? project.pr_id;
-
-                        prisma.granuleRevision.create({
-                            data: {
-                                notion_id:      id,
-                                project_id:     realProjectId,
-                                author_id:      userId,
-                                content_before: contentBefore ?? '',
-                                content_after:  newContent,
-                            },
-                        }).then(async () => {
-                            const count = await prisma.granuleRevision.count({ where: { notion_id: id } });
-                            if (count > 30) {
-                                const oldest = await prisma.granuleRevision.findMany({
-                                    where: { notion_id: id },
-                                    orderBy: { created_at: "asc" },
-                                    take: count - 30,
-                                    select: { id: true },
-                                });
-                                await prisma.granuleRevision.deleteMany({
-                                    where: { id: { in: oldest.map((r) => r.id) } },
-                                });
-                            }
-                        }).catch((err: unknown) => {
-                            console.error("[granule/PATCH] Révision non enregistrée :", err);
-                        });
-                    }
                 }
                 break;
             }

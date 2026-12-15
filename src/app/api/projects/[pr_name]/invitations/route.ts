@@ -118,6 +118,8 @@ export async function GET(
             {
                 invitations: invitations.map((inv: any) => ({
                     id: inv.id,
+                    // Nécessaire au propriétaire pour révoquer (DELETE /api/invitations/:token/revoke)
+                    invitation_token: inv.invitation_token,
                     guest_email: inv.guest.email,
                     guest_name: `${inv.guest.firstname || ''} ${inv.guest.lastname || ''}`.trim() || inv.guest.email,
                     status: inv.invitation_state,

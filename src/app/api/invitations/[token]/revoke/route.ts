@@ -53,7 +53,7 @@ export async function DELETE(
         }
 
         // Vérifier que c'est le créateur du projet qui essaie de révoquer
-        if (invitation.host_id !== userId) {
+        if (invitation.host_id !== userId && invitation.project.owner_id !== userId) {
             return errorResponse(
                 "Vous n'êtes pas autorisé à révoquer cette invitation",
                 undefined,
@@ -61,14 +61,8 @@ export async function DELETE(
             );
         }
 
-        // Note: On autorise désormais la révocation même si acceptée (pour supprimer un collaborateur)
-        if (invitation.invitation_state === "Rejected") {
-            return errorResponse(
-                "Cette invitation a déjà été déclinée",
-                undefined,
-                400
-            );
-        }
+        // Révocation possible quel que soit l'état : en attente (annuler), acceptée
+        // (retirer un collaborateur) ou refusée (nettoyer la liste).
 
         // Supprimer l'invitation
         await prisma.invitation.delete({

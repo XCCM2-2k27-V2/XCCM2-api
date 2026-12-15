@@ -426,7 +426,7 @@ async function main() {
         data: { project_id: algo.pr_id, creator_id: marie.user_id, label: "Relecture de Marie", snapshot: await snapshot(algo.pr_id), created_at: daysAgo(6) },
     });
     const loopPara = algoTree.paragraphs.find((p) => p.name === "Boucle pour")!;
-    await prisma.notion.create({
+    const parcours = await prisma.notion.create({
         data: {
             notion_name: "Parcours de liste",
             notion_number: 2,
@@ -439,6 +439,7 @@ async function main() {
         data: { project_id: algo.pr_id, creator_id: prof.user_id, label: "Ajout parcours de liste", snapshot: await snapshot(algo.pr_id), created_at: daysAgo(3) },
     });
     // Modification non versionnée : visible en comparant "Version actuelle" avec la v3
+    const infiniteBefore = (await prisma.notion.findUnique({ where: { notion_id: notionByName("Boucle infinie").id } }))!.notion_content;
     await prisma.notion.update({
         where: { notion_id: notionByName("Boucle infinie").id },
         data: { notion_content: "<p><strong>Attention</strong> : si la condition ne devient jamais fausse, la boucle ne s'arrête pas. Utilisez <code>break</code> pour en sortir.</p>" },
@@ -460,6 +461,33 @@ async function main() {
             content_after:
                 "<p>Un <strong>algorithme</strong> est une suite finie et non ambiguë d'instructions permettant de résoudre un problème ou d'accomplir une tâche.</p><p>Exemples : une recette de cuisine, un itinéraire GPS.</p>",
             created_at: daysAgo(6),
+        },
+    });
+
+    // Modifications postérieures à la v3, par plusieurs auteurs (« Qui a fait quoi », journal d'activité,
+    // comparaison v3 ↔ version actuelle avec « Modifié par »)
+    const algoV2 =
+        "<p>Un <strong>algorithme</strong> est une suite finie et non ambiguë d'instructions permettant de résoudre un problème ou d'accomplir une tâche.</p><p>Exemples : une recette de cuisine, un itinéraire GPS.</p>";
+    const algoV3 = `${algoV2}<p>Un <em>programme</em> est la traduction d'un algorithme dans un langage compris par la machine.</p>`;
+    await prisma.notion.update({ where: { notion_id: notionByName("Algorithme").id }, data: { notion_content: algoV3 } });
+    await prisma.granuleRevision.create({
+        data: { notion_id: notionByName("Algorithme").id, project_id: algo.pr_id, author_id: prof.user_id, content_before: algoV2, content_after: algoV3, created_at: daysAgo(2) },
+    });
+
+    const parcoursV2 = `${parcours.notion_content}<p>Pour obtenir aussi la position : <code>for i, x in enumerate(ma_liste):</code></p>`;
+    await prisma.notion.update({ where: { notion_id: parcours.notion_id }, data: { notion_content: parcoursV2 } });
+    await prisma.granuleRevision.create({
+        data: { notion_id: parcours.notion_id, project_id: algo.pr_id, author_id: prof.user_id, content_before: parcours.notion_content, content_after: parcoursV2, created_at: daysAgo(2) },
+    });
+
+    await prisma.granuleRevision.create({
+        data: {
+            notion_id: notionByName("Boucle infinie").id,
+            project_id: algo.pr_id,
+            author_id: marie.user_id,
+            content_before: infiniteBefore,
+            content_after: "<p><strong>Attention</strong> : si la condition ne devient jamais fausse, la boucle ne s'arrête pas. Utilisez <code>break</code> pour en sortir.</p>",
+            created_at: daysAgo(1),
         },
     });
 
