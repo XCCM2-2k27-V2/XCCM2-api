@@ -448,7 +448,7 @@ export async function POST(request: NextRequest) {
                 }
 
                 // Sinon : l'IA évalue le sens, pas les mots
-                const proposal = await proposeAiGrade({ question: exercise.title, expected, answer: studentAnswer, maxPoints });
+                const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
                     aiScore = proposal?.score ?? null;
@@ -486,7 +486,8 @@ export async function POST(request: NextRequest) {
 
             case 'QROA': {
                 const studentAnswer = (answers.text || '').trim();
-                const expectedContext = (params.expectedAnswer || '').trim();
+                // L'éditeur enregistre les critères d'une QROA dans evaluationPrompt
+                const expectedContext = (params.expectedAnswer || params.evaluationPrompt || '').trim();
 
                 if (!studentAnswer) {
                     score = 0;
@@ -494,7 +495,7 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
-                const proposal = await proposeAiGrade({ question: exercise.title, expected: expectedContext, answer: studentAnswer, maxPoints });
+                const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected: expectedContext, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
                     aiScore = proposal?.score ?? null;

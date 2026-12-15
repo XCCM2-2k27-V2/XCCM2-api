@@ -68,6 +68,16 @@ describe("POST : proposition de note par l'IA en classe", () => {
         expect(mockPrisma.notification.create).toHaveBeenCalledWith({ data: expect.objectContaining({ user_id: TEACHER, type: "SUBMISSION_TO_REVIEW" }) });
     });
 
+    it("QROA créée dans l'éditeur : les critères (evaluationPrompt) et la question sont transmis à l'IA", async () => {
+        mockPrisma.exercise.findUnique.mockResolvedValue({
+            ...qroa, parameters: { question: "Que produit la photosynthèse ?", evaluationPrompt: "Glucose et oxygène", maxScore: 10 },
+        });
+        await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: "Du sucre" } }));
+        const prompt = mockHf.textGeneration.mock.calls[0][0].inputs as string;
+        expect(prompt).toContain("Que produit la photosynthèse ?");
+        expect(prompt).toContain("Glucose et oxygène");
+    });
+
     it("QRO exacte : notée tout de suite, sans IA", async () => {
         mockPrisma.exercise.findUnique.mockResolvedValue(qro);
         const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: " yaoundé " } }));
