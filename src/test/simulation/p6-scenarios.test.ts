@@ -21,6 +21,8 @@ vi.mock("@huggingface/inference", () => ({
         return { textGeneration: vi.fn(async () => { if (ai.reply instanceof Error) throw ai.reply; return { generated_text: ai.reply }; }) };
     }),
 }));
+// Limite de débit de l'IA : toujours autorisée dans la simulation (testée à part)
+vi.mock("@/lib/rateLimit", () => ({ enforceAiRateLimit: vi.fn().mockResolvedValue(null) }));
 vi.mock("@/services/cache-service", () => ({ cacheService: { invalidateProjectStructure: vi.fn(), del: vi.fn(), get: vi.fn(), set: vi.fn() } }));
 vi.mock("@/services/realtime-service", () => ({ realtimeService: { broadcastStructureChange: vi.fn() } }));
 

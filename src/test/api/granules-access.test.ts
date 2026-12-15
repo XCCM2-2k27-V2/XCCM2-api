@@ -4,6 +4,9 @@
  * Faille corrigée : la route vérifiait l'accès au projet de l'URL, mais pas que le
  * granule lui appartenait. Un utilisateur ayant accès à un projet pouvait modifier
  * ou supprimer un granule de n'importe quel autre projet en connaissant son identifiant.
+ *
+ * Un invité en lecture seule (rôle VIEWER) ne peut ni modifier ni supprimer, et le
+ * HTML reçu est assaini avant enregistrement.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
@@ -95,8 +98,10 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockTrash.moveToTrash.mockResolvedValue(undefined);
     mockTrash.purgeExpiredTrash.mockResolvedValue(undefined);
-    mockPrisma.project.findMany.mockResolvedValue([{ pr_id: MY_PROJECT }]);
+    mockPrisma.project.findMany.mockResolvedValue([{ pr_id: MY_PROJECT, owner_id: USER, invitations: [] }]);
     mockPrisma.granuleRevision.findFirst.mockResolvedValue(null);
+    mockPrisma.granuleRevision.create.mockResolvedValue({});
+    mockPrisma.granuleRevision.count.mockResolvedValue(1);
 });
 
 describe.each(KINDS)("granule de type %s", (kind) => {
@@ -130,7 +135,10 @@ describe.each(KINDS)("granule de type %s", (kind) => {
 
 describe("cas particuliers", () => {
     it("accepte un granule d'un projet homonyme où l'utilisateur est invité", async () => {
-        mockPrisma.project.findMany.mockResolvedValue([{ pr_id: MY_PROJECT }, { pr_id: MY_OTHER_PROJECT }]);
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: MY_PROJECT, owner_id: USER, invitations: [] },
+            { pr_id: MY_OTHER_PROJECT, owner_id: "autre", invitations: [{ role: "EDITOR" }] },
+        ]);
         givenGranule("notion", MY_OTHER_PROJECT);
 
         const res = await PATCH(request("PATCH", { notion_name: "x" }), params());
@@ -162,5 +170,69 @@ describe("cas particuliers", () => {
     it("GET refuse un granule qui n'est pas une notion", async () => {
         givenGranule("chapter", MY_PROJECT);
         expect((await GET(request("GET"), params())).status).toBe(404);
+    });
+});
+
+describe("invité en lecture seule (VIEWER)", () => {
+    beforeEach(() => {
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: MY_PROJECT, owner_id: "proprietaire", invitations: [{ role: "VIEWER" }] },
+        ]);
+    });
+
+    it("PATCH est refusé (403) et rien n'est modifié", async () => {
+        givenGranule("notion", MY_PROJECT);
+
+        const res = await PATCH(request("PATCH", { notion_content: "<p>texte</p>" }), params());
+
+        expect(res.status).toBe(403);
+        expect((await res.json()).message).toMatch(/lecture seule/);
+        expect(mockPrisma.notion.update).not.toHaveBeenCalled();
+    });
+
+    it("DELETE est refusé (403) et rien n'est supprimé ni copié", async () => {
+        givenGranule("part", MY_PROJECT);
+
+        const res = await DELETE(request("DELETE"), params());
+
+        expect(res.status).toBe(403);
+        expect(mockPrisma.part.delete).not.toHaveBeenCalled();
+        expect(mockTrash.moveToTrash).not.toHaveBeenCalled();
+    });
+
+    it("GET (lecture des mentions) reste permis", async () => {
+        givenGranule("notion", MY_PROJECT);
+        expect((await GET(request("GET"), params())).status).toBe(200);
+    });
+
+    it("un invité EDITOR peut modifier", async () => {
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: MY_PROJECT, owner_id: "proprietaire", invitations: [{ role: "EDITOR" }] },
+        ]);
+        givenGranule("notion", MY_PROJECT);
+        expect((await PATCH(request("PATCH", { notion_name: "x" }), params())).status).toBe(200);
+    });
+});
+
+describe("assainissement du HTML (faille XSS stockée)", () => {
+    it.each([
+        ["part", "part_intro"],
+        ["chapter", "chapter_intro"],
+        ["paragraph", "para_intro"],
+        ["notion", "notion_content"],
+    ] as const)("%s : %s est assaini avant enregistrement", async (kind, field) => {
+        givenGranule(kind, MY_PROJECT);
+        const html = '<p>ok</p><img src="x" onerror="alert(1)"><script>alert(2)</script>'
+            + '<a data-type="notion-mention" data-reference-id="n1" href="#n1">N</a>';
+
+        const res = await PATCH(request("PATCH", { [field]: html }), params());
+
+        expect(res.status).toBe(200);
+        const saved = mockPrisma[kind].update.mock.calls[0][0].data[field] as string;
+        expect(saved).not.toMatch(/onerror|<script/);
+        expect(saved).toContain("<p>ok</p>");
+        // Les mentions de notions de l'éditeur sont conservées
+        expect(saved).toContain('data-type="notion-mention"');
+        expect(saved).toContain('data-reference-id="n1"');
     });
 });
