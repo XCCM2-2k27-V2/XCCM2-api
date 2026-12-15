@@ -399,15 +399,86 @@ describe('POST /api/ai/agent', () => {
     expect(data.execution.steps).toEqual([doneStep]);
   });
 
+  it('refuse la branche directe sans authentification', async () => {
+    process.env.MISTRAL_API_KEY = 'test-key';
+
+    const res = await POST(makeRequest({
+      messages: [{ role: 'user', content: 'Construis un cours sur Python' }],
+      context: { projectName: 'Python' },
+    }));
+
+    expect(res.status).toBe(401);
+    expect(mockPrisma.project.findFirst).not.toHaveBeenCalled();
+    expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('refuse la branche directe sans projet ciblé', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    process.env.MISTRAL_API_KEY = 'test-key';
+
+    const res = await POST(makeRequest({
+      messages: [{ role: 'user', content: 'Construis un cours sur Python' }],
+      context: {},
+    }, authenticatedHeaders));
+
+    expect(res.status).toBe(400);
+    expect(mockPrisma.project.findFirst).not.toHaveBeenCalled();
+    expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('refuse la branche directe si l’utilisateur n’a pas les droits en écriture sur le projet', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.project.findFirst.mockResolvedValue(null);
+    process.env.MISTRAL_API_KEY = 'test-key';
+
+    const res = await POST(makeRequest({
+      messages: [{ role: 'user', content: 'Construis un cours sur Python' }],
+      context: { projectName: 'Python' },
+    }, authenticatedHeaders));
+
+    expect(res.status).toBe(403);
+    expect(mockPrisma.project.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        pr_name: 'Python',
+        OR: expect.arrayContaining([
+          { owner_id: 'a'.repeat(24) },
+          {
+            invitations: {
+              some: {
+                guest_id: 'a'.repeat(24),
+                invitation_state: 'Accepted',
+                role: 'EDITOR',
+              },
+            },
+          },
+        ]),
+      }),
+    }));
+    expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('rejette une opération inconnue avant la génération directe', async () => {
+    const res = await POST(makeRequest({
+      operation: 'unknownOp',
+      messages: [{ role: 'user', content: 'Construis un cours' }],
+      context: { projectName: 'Python' },
+    }, authenticatedHeaders));
+
+    expect(res.status).toBe(400);
+    expect(mockGenerateText).not.toHaveBeenCalled();
+  });
+
   it('priorise userText pour détecter l’intention malgré le cadrage dans context', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Python' });
     process.env.MISTRAL_API_KEY = 'test-key';
     mockGenerateText.mockResolvedValue({ text: '', toolCalls: [], steps: [] });
 
     const res = await POST(makeRequest({
       userText: 'Génère 3 QCM',
       messages: [{ role: 'user', content: 'Génère 3 QCM\nObjectif : comprendre la notion de pile' }],
-      context: { objectives: 'comprendre la notion de pile' },
-    }));
+      context: { projectName: 'Python', objectives: 'comprendre la notion de pile' },
+    }, authenticatedHeaders));
     const data = await res.json();
 
     expect(res.status).toBe(200);
@@ -415,10 +486,13 @@ describe('POST /api/ai/agent', () => {
   });
 
   it('retourne 503 si MISTRAL_API_KEY est manquante', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Python' });
+
     const res = await POST(makeRequest({
       messages: [{ role: 'user', content: 'Construis un cours' }],
-      context: {},
-    }));
+      context: { projectName: 'Python' },
+    }, authenticatedHeaders));
     const data = await res.json();
 
     expect(res.status).toBe(503);
@@ -426,6 +500,8 @@ describe('POST /api/ai/agent', () => {
   });
 
   it('retourne plan, actions et agentMode', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Python' });
     process.env.MISTRAL_API_KEY = 'test-key';
     mockGenerateText.mockResolvedValue({
       text: 'Plan:\n1. Partie intro',
@@ -445,7 +521,7 @@ describe('POST /api/ai/agent', () => {
     const res = await POST(makeRequest({
       messages: [{ role: 'user', content: 'Construis un cours sur Python' }],
       context: { projectName: 'Python' },
-    }));
+    }, authenticatedHeaders));
     const data = await res.json();
 
     expect(res.status).toBe(200);
@@ -457,6 +533,8 @@ describe('POST /api/ai/agent', () => {
   });
 
   it('retry si première réponse sans structure valide', async () => {
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Quantique' });
     process.env.MISTRAL_API_KEY = 'test-key';
     mockGenerateText
       .mockResolvedValueOnce({
@@ -493,8 +571,8 @@ describe('POST /api/ai/agent', () => {
 
     const res = await POST(makeRequest({
       messages: [{ role: 'user', content: 'Cours quantique' }],
-      context: {},
-    }));
+      context: { projectName: 'Quantique' },
+    }, authenticatedHeaders));
     const data = await res.json();
 
     expect(mockGenerateText).toHaveBeenCalledTimes(2);
@@ -529,6 +607,23 @@ describe('POST /api/ai/agent', () => {
     const data = await res.json();
 
     expect(res.status).toBe(200);
+    expect(mockPrisma.project.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        pr_id: 'c'.repeat(24),
+        OR: expect.arrayContaining([
+          { owner_id: 'a'.repeat(24) },
+          {
+            invitations: {
+              some: {
+                guest_id: 'a'.repeat(24),
+                invitation_state: 'Accepted',
+                role: 'EDITOR',
+              },
+            },
+          },
+        ]),
+      }),
+    }));
     expect(mockPrisma.agentExecution.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         projectName: 'Cours Python',

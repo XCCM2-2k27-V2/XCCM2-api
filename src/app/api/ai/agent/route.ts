@@ -57,6 +57,34 @@ async function getAuthenticatedUserId(req: Request): Promise<string | null> {
   return isObjectId(userId) ? userId : null;
 }
 
+async function assertProjectWriteAccess(
+  userId: string,
+  projectName?: string,
+  projectId?: string,
+): Promise<{ pr_name: string } | null> {
+  if (!projectId && !projectName) return null;
+
+  return prisma.project.findFirst({
+    where: {
+      ...(projectId ? { pr_id: projectId } : {}),
+      ...(projectName ? { pr_name: projectName } : {}),
+      OR: [
+        { owner_id: userId },
+        {
+          invitations: {
+            some: {
+              guest_id: userId,
+              invitation_state: 'Accepted',
+              role: 'EDITOR',
+            },
+          },
+        },
+      ],
+    },
+    select: { pr_name: true },
+  });
+}
+
 async function runAgentGeneration(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>,
   context: Record<string, unknown>,
@@ -499,23 +527,7 @@ export async function POST(req: Request) {
           return Response.json({ error: 'steps invalide' }, { status: 400 });
         }
 
-        const project = await prisma.project.findFirst({
-          where: {
-            pr_id: projectId,
-            OR: [
-              { owner_id: ownerId },
-              {
-                invitations: {
-                  some: {
-                    guest_id: ownerId,
-                    invitation_state: 'Accepted',
-                  },
-                },
-              },
-            ],
-          },
-          select: { pr_name: true },
-        });
+        const project = await assertProjectWriteAccess(ownerId, undefined, projectId);
         if (!project) {
           return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
         }
@@ -604,25 +616,68 @@ export async function POST(req: Request) {
       return Response.json({ execution });
     }
 
+    if (body.operation !== undefined) {
+      return Response.json({ error: 'Opération invalide' }, { status: 400 });
+    }
+
+    const userId = await getAuthenticatedUserId(req);
+    if (!userId) {
+      return Response.json({ error: 'Authentification requise' }, { status: 401 });
+    }
+
+    if (context !== undefined && (typeof context !== 'object' || context === null || Array.isArray(context))) {
+      return Response.json({ error: 'context invalide' }, { status: 400 });
+    }
+    if (messages !== undefined && !Array.isArray(messages)) {
+      return Response.json({ error: 'messages invalide' }, { status: 400 });
+    }
+
+    const agentContext = (context ?? {}) as Record<string, unknown>;
+    const rawProjectId = body.projectId ?? agentContext.projectId;
+    const rawProjectName = typeof body.projectName === 'string'
+      ? body.projectName
+      : typeof agentContext.projectName === 'string'
+        ? agentContext.projectName
+        : '';
+    const projectName = rawProjectName.trim();
+
+    if (rawProjectId !== undefined && rawProjectId !== null && !isObjectId(rawProjectId)) {
+      return Response.json({ error: 'projectId invalide' }, { status: 400 });
+    }
+    const projectId = isObjectId(rawProjectId) ? rawProjectId : undefined;
+    if (!projectId && !projectName) {
+      return Response.json({ error: 'projectId ou projectName requis' }, { status: 400 });
+    }
+
+    const project = await assertProjectWriteAccess(
+      userId,
+      projectName || undefined,
+      projectId,
+    );
+    if (!project) {
+      return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
+    }
+
     if (!process.env.MISTRAL_API_KEY) {
       return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
     }
 
-    const coreMessages = ((messages || []) as Array<{ role: string; content: string }>).map((msg) => ({
-      role: msg.role as 'user' | 'assistant',
-      content: msg.content || '',
+    const coreMessages = ((messages || []) as Array<{ role?: string; content?: string }>).map((msg) => ({
+      role: (msg?.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+      content: typeof msg?.content === 'string' ? msg.content : '',
     }));
 
     const lastMessageUser = coreMessages.filter((m) => m.role === 'user').pop()?.content || '';
     const lastUser = typeof body.userText === 'string' ? body.userText : lastMessageUser;
     const intent = detectAgentIntent(lastUser);
 
+    const generationContext = { ...agentContext, projectName: project.pr_name };
     let actions: Array<{ type: string; data: unknown; status: string }> = [];
     let resultText = '';
 
     // ── Passage 1 : cours (si demandé) ──────────────────────────────────────
     if (intent.wantsCourse) {
-      let result = await runAgentGeneration(coreMessages, context || {}, {
+      let result = await runAgentGeneration(coreMessages, generationContext, {
         toolChoice: { type: 'tool', toolName: 'create_structure' },
         maxSteps: 2,
         timeoutMs: remainingBudgetMs(startedAt),
@@ -647,7 +702,7 @@ export async function POST(req: Request) {
                 + 'Ne laisse AUCUN champ intro ou content vide.',
             },
           ],
-          context || {},
+          generationContext,
           {
             toolChoice: { type: 'tool', toolName: 'create_structure' },
             maxSteps: 2,
@@ -673,12 +728,12 @@ export async function POST(req: Request) {
       let notions = listNotionsFromStructureActions(actions);
 
       // Exercices seuls : rattacher à la notion du contexte éditeur si dispo
-      if (!notions.length && context?.notionName) {
+      if (!notions.length && agentContext.notionName) {
         notions = [{
-          partTitle: String(context.partTitle || 'Partie'),
-          chapterTitle: String(context.chapterTitle || 'Chapitre'),
-          paraName: String(context.paraName || 'Paragraphe'),
-          notionName: String(context.notionName),
+          partTitle: String(agentContext.partTitle || 'Partie'),
+          chapterTitle: String(agentContext.chapterTitle || 'Chapitre'),
+          paraName: String(agentContext.paraName || 'Paragraphe'),
+          notionName: String(agentContext.notionName),
         }];
       }
 
@@ -702,7 +757,7 @@ export async function POST(req: Request) {
       try {
         let exerciseResult = await runAgentGeneration(
           exerciseMessages,
-          context || {},
+          generationContext,
           {
             toolChoice: { type: 'tool', toolName: 'create_exercise' },
             maxSteps: 6,
@@ -721,7 +776,7 @@ export async function POST(req: Request) {
                   + 'et au moins une réponse correcte. N’invente aucun chemin de notion.',
               },
             ],
-            context || {},
+            generationContext,
             {
               toolChoice: { type: 'tool', toolName: 'create_exercise' },
               maxSteps: 6,
