@@ -1,4 +1,6 @@
 import nodemailer from "nodemailer";
+import { type AppLocale, DEFAULT_LOCALE } from "@/lib/locale";
+import { emailMessages } from "@/lib/email-messages";
 
 /**
  * Convention SMTP unique (alignée avec src/lib/email.ts et .env.example) :
@@ -40,8 +42,10 @@ function getTransporter() {
 
 export const sendPasswordResetEmail = async (
     to: string,
-    resetToken: string
+    resetToken: string,
+    locale: AppLocale = DEFAULT_LOCALE
 ) => {
+    const m = emailMessages(locale).passwordReset;
     const frontendUrl =
         process.env.FRONTEND_URL ||
         process.env.NEXT_PUBLIC_BASE_URL ||
@@ -51,20 +55,20 @@ export const sendPasswordResetEmail = async (
     const mailOptions = {
         from: getFromAddress(),
         to,
-        subject: "Réinitialisation de votre mot de passe - XCCM2",
+        subject: m.subject,
         html: `
             <div style="font-family: Arial, sans-serif; background-color: #FDFCFB; padding: 40px 20px; color: #333; text-align: center;">
                 <div style="max-width: 500px; margin: 0 auto; background-color: #fff; border-radius: 12px; padding: 30px; border: 1px solid #eee;">
-                    <h2 style="color: #99334C; margin-top: 0;">Réinitialisation de mot de passe</h2>
-                    <p>Bonjour,</p>
-                    <p>Une demande de réinitialisation de mot de passe a été effectuée pour votre compte XCCM2.</p>
-                    <p>Cliquez sur le bouton ci-dessous pour choisir un nouveau mot de passe :</p>
+                    <h2 style="color: #99334C; margin-top: 0;">${m.title}</h2>
+                    <p>${m.hello}</p>
+                    <p>${m.requested}</p>
+                    <p>${m.instruction}</p>
                     <div style="text-align: center; margin: 30px 0;">
-                        <a href="${resetLink}" style="background-color: #99334C; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: bold; display: inline-block;">Réinitialiser mon mot de passe</a>
+                        <a href="${resetLink}" style="background-color: #99334C; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: bold; display: inline-block;">${m.cta}</a>
                     </div>
-                    <p style="font-size: 13px; color: #888;">Si vous n'êtes pas à l'origine de cette demande, ignorez cet email.</p>
+                    <p style="font-size: 13px; color: #888;">${m.ignore}</p>
                     <p style="font-size: 13px; color: #888; margin-top: 20px; word-break: break-all;">
-                        Ou copiez ce lien : <br/>
+                        ${m.copyLink} <br/>
                         <a href="${resetLink}" style="color: #99334C;">${resetLink}</a>
                     </p>
                 </div>
