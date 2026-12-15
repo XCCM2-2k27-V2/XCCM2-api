@@ -232,6 +232,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
  *     description: >
  *       Dernière notion lue par l'étudiant connecté dans un cours de la classe, d'après le journal
  *       d'activité (aucune donnée supplémentaire n'est stockée). Sert à « reprendre là où on s'est arrêté ».
+ *       Les visites encore sans temps de lecture (duration_s = 0) sont ignorées.
  *       Renvoie `position: null` si rien n'a été lu, ou pour l'enseignant (non suivi).
  *     security:
  *       - bearerAuth: []
@@ -275,8 +276,10 @@ export async function GET(request: NextRequest, context: RouteParams) {
         });
         if (!enrollment) return forbiddenResponse("Vous n'êtes pas inscrit à cette classe");
 
+        // duration_s > 0 : le lecteur ouvre une visite de la première notion dès l'ouverture du cours
+        // (useActivityTracker) ; sans ce filtre, cette visite toute neuve masquerait la vraie position.
         const last = await prisma.learningActivity.findFirst({
-            where: { student_id: userId, classroom_id: classId, doc_id: docId, type: "NOTION_READ" },
+            where: { student_id: userId, classroom_id: classId, doc_id: docId, type: "NOTION_READ", duration_s: { gt: 0 } },
             orderBy: { last_seen: "desc" },
             select: { notion_id: true, last_seen: true },
         });

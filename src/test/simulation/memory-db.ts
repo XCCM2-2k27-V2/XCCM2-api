@@ -44,6 +44,7 @@ function matchValue(value: any, cond: any): boolean {
     if (typeof cond === "object" && !Array.isArray(cond)) {
         if ("in" in cond) return cond.in.includes(value);
         if ("not" in cond) return !matchValue(value, cond.not);
+        if ("gt" in cond) return value > cond.gt;
         if ("equals" in cond) return matchValue(value, cond.equals);
     }
     return value === cond;
@@ -55,7 +56,7 @@ function matches(row: Row, where: Row | undefined): boolean {
         if (key === "OR") return (cond as Row[]).some((w) => matches(row, w));
         if (key === "AND") return (cond as Row[]).every((w) => matches(row, w));
         // clé composée Prisma : student_id_classroom_id: { student_id, classroom_id }
-        if (cond && typeof cond === "object" && !(cond instanceof Date) && !("in" in cond) && !("not" in cond) && !("equals" in cond) && !(key in row)) {
+        if (cond && typeof cond === "object" && !(cond instanceof Date) && !("in" in cond) && !("not" in cond) && !("equals" in cond) && !("gt" in cond) && !(key in row)) {
             return matches(row, cond);
         }
         return matchValue(row[key], cond);

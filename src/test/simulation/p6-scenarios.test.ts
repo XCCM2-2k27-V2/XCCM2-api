@@ -263,12 +263,14 @@ describe("P6 — simulation du parcours étudiant", () => {
         const empty = await call(getPosition, "GET", `/x?doc_id=${W.doc}`, W.etu, undefined, { classId: W.class });
         const t = Date.now();
         for (const [notion, offset] of [[W.n1, 0], [W.n2, 60_000]] as const) {
-            db.current.insert("learningActivity", { visit_id: `v-${notion}`, type: "NOTION_READ", student_id: W.etu, classroom_id: W.class, doc_id: W.doc, project_id: W.project, notion_id: notion, last_seen: new Date(t + offset) });
+            db.current.insert("learningActivity", { visit_id: `v-${notion}`, type: "NOTION_READ", student_id: W.etu, classroom_id: W.class, doc_id: W.doc, project_id: W.project, notion_id: notion, last_seen: new Date(t + offset), duration_s: 45 });
         }
+        // Réouverture du cours : le suivi ouvre aussitôt une visite (0 s) de la première notion
+        db.current.insert("learningActivity", { visit_id: "v-reopen", type: "NOTION_READ", student_id: W.etu, classroom_id: W.class, doc_id: W.doc, project_id: W.project, notion_id: W.n1, last_seen: new Date(t + 120_000), duration_s: 0 });
         const r = await call(getPosition, "GET", `/x?doc_id=${W.doc}`, W.etu, undefined, { classId: W.class });
         const teacher = await call(getPosition, "GET", `/x?doc_id=${W.doc}`, W.prof, undefined, { classId: W.class });
         const intrus = await call(getPosition, "GET", `/x?doc_id=${W.doc}`, W.intrus, undefined, { classId: W.class });
-        observe("Aucune lecture, puis « Les capitales » et « Les fleuves »", "null, puis « Les fleuves » ; null pour l'enseignant ; 403 pour un non-inscrit",
+        observe("Aucune lecture, puis « Les capitales » et « Les fleuves », puis réouverture du cours", "null, puis « Les fleuves » ; null pour l'enseignant ; 403 pour un non-inscrit",
             `avant : ${empty.data.position}, après : ${r.data.position?.notion_id === W.n2 ? "Les fleuves" : r.data.position?.notion_id}, enseignant : ${teacher.data.position}, non-inscrit : ${intrus.status}`,
             empty.data.position === null && r.data.position?.notion_id === W.n2 && teacher.data.position === null && intrus.status === 403);
     });

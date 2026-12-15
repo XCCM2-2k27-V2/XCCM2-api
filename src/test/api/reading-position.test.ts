@@ -35,7 +35,7 @@ describe("GET position de lecture", () => {
         const body = await (await call(`?doc_id=${DOC}`)).json();
         expect(body.data.position).toEqual({ notion_id: NOTION, last_seen: seen.toISOString() });
         expect(mockPrisma.learningActivity.findFirst).toHaveBeenCalledWith({
-            where: { student_id: STUDENT, classroom_id: CLASS, doc_id: DOC, type: "NOTION_READ" },
+            where: { student_id: STUDENT, classroom_id: CLASS, doc_id: DOC, type: "NOTION_READ", duration_s: { gt: 0 } },
             orderBy: { last_seen: "desc" },
             select: { notion_id: true, last_seen: true },
         });
