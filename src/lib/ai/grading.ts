@@ -11,13 +11,17 @@ const GRADER_SYSTEM =
   "Tu évalues uniquement la réponse fournie, en français, et tu réponds par un objet JSON strict " +
   '{"score": number, "feedback": "string"}, sans texte autour.';
 
-/** Extrait le premier objet JSON d'une réponse du modèle. */
+/**
+ * Extrait la note du premier objet JSON d'une réponse du modèle.
+ * Lève une erreur si la note est illisible : un zéro ne doit jamais venir d'une panne de l'IA.
+ */
 export function parseGrade(raw: string, maxPoints: number): AiGrade {
   const match = raw.match(/\{[\s\S]*\}/);
   const result = JSON.parse(match ? match[0] : raw);
-  const score = Number(result.score);
+  const score = typeof result.score === 'string' ? parseFloat(result.score) : result.score;
+  if (typeof score !== 'number' || !Number.isFinite(score)) throw new Error('Note illisible dans la réponse du modèle');
   return {
-    score: Math.min(maxPoints, Math.max(0, Number.isFinite(score) ? score : 0)),
+    score: Math.round(Math.min(maxPoints, Math.max(0, score)) * 100) / 100,
     feedback: typeof result.feedback === 'string' ? result.feedback : '',
   };
 }

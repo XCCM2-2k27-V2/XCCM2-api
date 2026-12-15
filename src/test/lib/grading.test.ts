@@ -22,7 +22,13 @@ describe("parseGrade", () => {
     it("borne le score entre 0 et le barème", () => {
         expect(parseGrade('{"score": 12, "feedback": ""}', 5).score).toBe(5);
         expect(parseGrade('{"score": -2, "feedback": ""}', 5).score).toBe(0);
-        expect(parseGrade('{"score": "abc"}', 5)).toEqual({ score: 0, feedback: "" });
+        expect(parseGrade('{"score": 3.456}', 5)).toEqual({ score: 3.46, feedback: "" });
+    });
+
+    it("lève une erreur si la note est absente ou illisible, au lieu de mettre zéro", () => {
+        expect(() => parseGrade('{"score": "abc"}', 5)).toThrow();
+        expect(() => parseGrade('{"score": null}', 5)).toThrow();
+        expect(() => parseGrade("{}", 5)).toThrow();
     });
 
     it("lève une erreur si la réponse n'est pas du JSON", () => {

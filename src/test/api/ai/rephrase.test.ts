@@ -10,13 +10,15 @@ const mockPrisma = vi.hoisted(() => ({
 }));
 const mockRephrase = vi.hoisted(() => vi.fn());
 
+// Limite de débit : sans Redis simulé, toutes les demandes seraient refusées (429)
+vi.mock("@/lib/redis", () => ({ default: { incrWithTtl: vi.fn(async () => ({ count: 1, ttl: 600 })) } }));
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
 vi.mock("@/lib/chatbot", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/lib/chatbot")>();
     return { ...actual, rephraseNotion: mockRephrase };
 });
 
-import { RephraseTooLongError, rephraseTokenBudget } from "@/lib/chatbot";
+import { RephraseTooLongError, rephraseTokenBudget, toPlainText } from "@/lib/chatbot";
 import { POST } from "@/app/api/projects/[pr_name]/parts/[part_title]/chapters/[chapter_title]/paragraphs/[para_name]/notions/[notion_name]/rephrase/route";
 
 const USER_ID = "507f1f77bcf86cd799439011";
@@ -131,5 +133,33 @@ describe("rephraseTokenBudget", () => {
 
     it("reste borné", () => {
         expect(rephraseTokenBudget("x".repeat(50000), "detailed")).toBe(16000);
+    });
+});
+
+describe("toPlainText — la réponse est insérée en texte brut dans l'éditeur", () => {
+    it("retire gras, italique, titres et code", () => {
+        expect(toPlainText("# Pile\n\nOn parle de **LIFO** (*Last In*, `pop`).", "Une pile.\nUne file.")).toBe(
+            "Pile\n\nOn parle de LIFO (Last In, pop)."
+        );
+    });
+
+    it("rend un seul paragraphe quand la sélection n'en contient qu'un", () => {
+        expect(toPlainText("Deux opérations :\n\n* **Empiler** : ajouter.\n  * **Dépiler** : retirer.", "Une pile.")).toBe(
+            "Deux opérations : - Empiler : ajouter. - Dépiler : retirer."
+        );
+    });
+
+    it("garde les paragraphes d'un texte qui en contient plusieurs", () => {
+        expect(toPlainText("Un.\n\nDeux.", "a\nb")).toBe("Un.\n\nDeux.");
+        expect(toPlainText("Un.\n\nDeux.", "<p>a</p><p>b</p>")).toBe("Un.\n\nDeux.");
+    });
+
+    it("ne touche pas aux calculs ni aux symboles déjà présents dans le cours", () => {
+        expect(toPlainText("Le calcul 2*3*4 vaut 24, et 2**3 vaut 8, 3**2 vaut 9.", "Un calcul.")).toBe(
+            "Le calcul 2*3*4 vaut 24, et 2**3 vaut 8, 3**2 vaut 9."
+        );
+        expect(toPlainText("Le calcul a * b * c est associatif.", "Un calcul.")).toBe("Le calcul a * b * c est associatif.");
+        expect(toPlainText("En C, **p est un pointeur de **pointeur**.", "En C, **p et `x`")).toContain("**p");
+        expect(toPlainText("Utiliser #include et __init__.", "Du code.")).toBe("Utiliser #include et __init__.");
     });
 });

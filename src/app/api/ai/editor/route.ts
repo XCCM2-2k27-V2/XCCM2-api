@@ -1,3 +1,4 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 /**
  * @openapi
  * /api/ai/editor:
@@ -21,6 +22,9 @@ import { EDITOR_SCOPE_RULES, formatPassagesForPrompt, isRefusalText } from '@/li
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  const blocked = await guardAiRoute(req, 'editor');
+  if (blocked) return blocked;
+
   try {
     const { messages, context } = await req.json();
 

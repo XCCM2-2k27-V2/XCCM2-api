@@ -19,6 +19,8 @@ export const DEFAULT_EXERCISE_POINTS = 10;
 export const DEFAULT_ASSIGNMENT_POINTS = 20;
 /** Nombre de tentatives sous le seuil, sans réussite, qui définit un « échec répété ». */
 export const REPEATED_FAILURE_ATTEMPTS = 3;
+/** Nombre d'exercices échoués d'une même notion qui définit un « échec répété » sur la notion. */
+export const REPEATED_FAILURE_EXERCISES_PER_NOTION = 2;
 
 /** Forme minimale d'une tentative notée (Submission ou AssignmentSubmission). */
 export interface ScoredAttempt {
@@ -158,6 +160,19 @@ export function summarizeAttempts<T extends ScoredAttempt>(
  */
 export function isRepeatedFailure(summary: AttemptSummary): boolean {
     return summary.passed === false && summary.failedAttempts >= REPEATED_FAILURE_ATTEMPTS;
+}
+
+/**
+ * Échec répété sur une notion, à partir des résumés d'UN étudiant sur les exercices de CETTE notion :
+ * - un exercice de la notion est en échec répété (voir isRepeatedFailure), ou
+ * - au moins REPEATED_FAILURE_EXERCISES_PER_NOTION exercices de la notion sont échoués
+ *   (meilleure tentative notée sous le seuil, passed === false).
+ * Un exercice réussi après des essais ratés, ou encore en attente de correction, ne compte pas.
+ * Utilisé par les recommandations de révision (parcours) et peut l'être par les alertes de décrochage.
+ */
+export function isNotionRepeatedFailure(summaries: AttemptSummary[]): boolean {
+    if (summaries.some(isRepeatedFailure)) return true;
+    return summaries.filter((s) => s.passed === false).length >= REPEATED_FAILURE_EXERCISES_PER_NOTION;
 }
 
 /**

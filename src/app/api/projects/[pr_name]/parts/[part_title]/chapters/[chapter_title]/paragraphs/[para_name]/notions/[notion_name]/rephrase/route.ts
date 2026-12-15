@@ -1,3 +1,4 @@
+import { enforceAiRateLimit } from "@/lib/rateLimit";
 /**
  * @fileoverview Route API pour reformuler le contenu d'une Notion
  * Endpoint : POST /api/projects/{pr_name}/parts/{part_title}/chapters/{chapter_title}/paragraphs/{para_name}/notions/{notion_name}/rephrase
@@ -176,6 +177,8 @@ export async function POST(request: NextRequest, context: RouteParams) {
         // ... (Authentification et récupération params - inchangé)
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+        const limited = await enforceAiRateLimit(userId, "rephrase");
+        if (limited) return limited;
 
         const {
             pr_name: encodedPrName,

@@ -106,6 +106,9 @@ function buildPedagogicalPrompt(content: string, style: RephraseStyle): {
         "- Ne perds pas les nuances importantes pour la compréhension du concept.",
         "- Ne rajoute pas de faits nouveaux qui ne sont pas présents dans le texte.",
         "- Si le texte contient des termes techniques, explique-les brièvement si nécessaire.",
+        "- Écris en texte simple : aucune mise en forme Markdown (pas d'astérisques, de dièses, de puces ni de tableaux).",
+        "- Garde le même découpage en paragraphes que le contenu d'origine.",
+        "- Réponds uniquement avec le texte final, sans phrase d'introduction ni guillemets autour.",
         "",
         "Contenu à reformuler :",
         "```",
@@ -127,6 +130,30 @@ export function rephraseTokenBudget(content: string, style: RephraseStyle): numb
     const inputTokens = Math.ceil(content.length / 3);
     const factor = style === "detailed" || style === "example" ? 3 : 2;
     return Math.min(16000, Math.max(1000, inputTokens * factor));
+}
+
+/**
+ * Retire la mise en forme Markdown d'une réponse : elle est insérée en texte brut dans
+ * l'éditeur, où « **LIFO** » s'afficherait avec ses astérisques.
+ * Un symbole déjà présent dans le texte d'origine est conservé (ex. `2 ** 3` dans un cours
+ * de Python), et un texte d'origine d'un seul paragraphe donne un seul paragraphe.
+ */
+export function toPlainText(answer: string, source: string): string {
+    let text = answer.replace(/\r\n/g, "\n");
+    if (!source.includes("`")) {
+        text = text.replace(/^[ \t]*```.*$/gm, "").replace(/`([^`\n]+)`/g, "$1");
+    }
+    if (!/^\s*#{1,6}\s/m.test(source)) text = text.replace(/^[ \t]*#{1,6}[ \t]+/gm, "");
+    if (!source.includes("*")) {
+        text = text
+            .replace(/^([ \t]*)\*[ \t]+/gm, "$1- ")
+            // Paires collées à un mot des deux côtés (2**3) : calcul, pas mise en forme
+            .replace(/(?<![\p{L}\p{N}*])(\*{1,3})(?=[^\s*])([^*\n]+?)(?<=\S)\1(?![\p{L}\p{N}*])/gu, "$2");
+    }
+    text = text.replace(/\n{3,}/g, "\n\n").trim();
+
+    const singleParagraph = !/\n|<(p|div|li|br|h[1-6])\b/i.test(source.trim());
+    return singleParagraph ? text.replace(/\s*\n\s*/g, " ") : text;
 }
 
 /**
@@ -160,7 +187,7 @@ export async function rephraseNotion(
         // Texte coupé par la limite : on ne le propose pas, il remplacerait un texte complet
         if (finishReason === "length") throw new RephraseTooLongError();
 
-        const trimmedText = text.trim();
+        const trimmedText = toPlainText(text, content);
 
         if (!trimmedText) {
             throw new Error("Empty response from the model");

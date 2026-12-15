@@ -1,3 +1,4 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 import { streamText } from 'ai';
 import { getModel, isAiConfigured } from '@/lib/ai/provider';
 import {
@@ -50,6 +51,9 @@ const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
     ];
 
 export async function POST(req: Request) {
+  const blocked = await guardAiRoute(req, 'socratic');
+  if (blocked) return blocked;
+
   try {
     const { messages, context } = await req.json();
     const role = req.headers.get('x-user-role') || 'user';

@@ -73,6 +73,7 @@ import {
     prepareInvitationEmailData,
 } from "@/utils/invitation-helpers";
 import { sendInvitationEmail } from "@/lib/email";
+import { DEFAULT_LOCALE, localeFromAcceptLanguage, localeFromSettings } from "@/lib/locale";
 import { ZodError } from "zod";
 
 
@@ -168,7 +169,11 @@ export async function POST(
 
         // Envoyer l'email
         try {
-            await sendInvitationEmail(emailData);
+            // Langue de l'invité, sinon celle de la personne qui invite (son navigateur).
+            const locale = localeFromSettings(invitationWithRelations.guest?.settings)
+                ?? localeFromAcceptLanguage(request.headers.get("accept-language"))
+                ?? DEFAULT_LOCALE;
+            await sendInvitationEmail(emailData, locale);
         } catch (emailError) {
             console.error("Erreur lors de l'envoi de l'email:", emailError);
             // Ne pas échouer complètement, l'invitation est créée mais l'email n'est pas envoyé

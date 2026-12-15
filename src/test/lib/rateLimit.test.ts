@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { rateLimit, enforceAiRateLimit, getClientIp } from "@/lib/rateLimit";
+import { rateLimit, enforceAiRateLimit, guardAiRoute, getClientIp } from "@/lib/rateLimit";
 
 // Redis est simulé : on contrôle directement ce que renvoie le compteur atomique.
 vi.mock("@/lib/redis", () => ({
@@ -125,5 +125,29 @@ describe("getClientIp", () => {
     it("retourne 'unknown' si aucun header IP présent", () => {
         const req = new Request("http://localhost/api/test");
         expect(getClientIp(req)).toBe("unknown");
+    });
+});
+
+describe("guardAiRoute", () => {
+    const req = (headers: Record<string, string> = {}) =>
+        new Request("http://localhost/api/ai/editor", { method: "POST", headers });
+
+    it("renvoie 401 sans en-tête x-user-id, sans toucher au compteur", async () => {
+        const response = await guardAiRoute(req(), "editor");
+        expect(response?.status).toBe(401);
+        expect(redis.incrWithTtl).not.toHaveBeenCalled();
+    });
+
+    it("laisse passer sous la limite et compte par utilisateur et par action", async () => {
+        counterIs(1);
+        expect(await guardAiRoute(req({ "x-user-id": "u-42" }), "editor")).toBeNull();
+        expect(redis.incrWithTtl).toHaveBeenCalledWith("rl:ai:editor:u-42", expect.any(Number));
+    });
+
+    it("renvoie 429 au-delà de la limite", async () => {
+        counterIs(999, 120);
+        const response = await guardAiRoute(req({ "x-user-id": "u-42" }), "editor");
+        expect(response?.status).toBe(429);
+        expect(response?.headers.get("Retry-After")).toBe("120");
     });
 });

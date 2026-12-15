@@ -10,6 +10,8 @@ vi.mock("ai", async (importOriginal) => {
 vi.mock("@ai-sdk/mistral", () => ({
     mistral: vi.fn(() => "mistral-mock-model"),
 }));
+// Limite de débit : sans Redis simulé, toutes les demandes seraient refusées (429)
+vi.mock("@/lib/redis", () => ({ default: { incrWithTtl: vi.fn(async () => ({ count: 1, ttl: 600 })) } }));
 vi.mock("@/lib/prisma", () => ({ default: {} }));
 vi.mock("@/lib/ai/course-access", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/lib/ai/course-access")>();

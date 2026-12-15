@@ -122,3 +122,29 @@ export type PrismaProjectWithRelations = {
         }>;
     }>;
 };
+
+/** Options de mise en page des documents exportés (PDF et DOCX) */
+export type PageSize = "A4" | "Letter";
+export type PageOrientation = "portrait" | "landscape";
+export type PageMargins = "narrow" | "normal" | "wide";
+
+export interface ExportLayout {
+    pageSize: PageSize;
+    orientation: PageOrientation;
+    margins: PageMargins;
+}
+
+export const DEFAULT_EXPORT_LAYOUT: ExportLayout = {
+    pageSize: "A4",
+    orientation: "portrait",
+    margins: "normal",
+};
+
+/** Marges en centimètres */
+export const MARGIN_CM: Record<PageMargins, number> = { narrow: 1, normal: 2, wide: 3 };
+
+/** Dimensions de page en centimètres (portrait) */
+export const PAGE_CM: Record<PageSize, { width: number; height: number }> = {
+    A4: { width: 21, height: 29.7 },
+    Letter: { width: 21.59, height: 27.94 },
+};
