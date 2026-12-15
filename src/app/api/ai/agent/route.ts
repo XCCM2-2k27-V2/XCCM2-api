@@ -1,9 +1,9 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 /**
  * Agent IA — construction autonome de cours et d'exercices
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
-import { guardAiRoute } from '@/lib/rateLimit';
 import {
   AGENT_PERFORMANCE_SUFFIX,
   AGENT_SYSTEM_PROMPT,

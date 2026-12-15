@@ -1,6 +1,6 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 import { streamText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
-import { guardAiRoute } from '@/lib/rateLimit';
 import { SOCRATIC_SYSTEM_PROMPT, EDITOR_SECURITY_SUFFIX, sanitizeContextContent } from '@/lib/ai/prompts';
 
 export const maxDuration = 60;

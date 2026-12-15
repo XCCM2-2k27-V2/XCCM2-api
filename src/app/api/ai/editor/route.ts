@@ -1,3 +1,4 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 /**
  * @openapi
  * /api/ai/editor:
@@ -8,7 +9,6 @@
  */
 import { generateText } from 'ai';
 import { mistral } from '@ai-sdk/mistral';
-import { guardAiRoute } from '@/lib/rateLimit';
 import {
   EDITOR_CHAT_PROMPT,
   buildContextBlock,

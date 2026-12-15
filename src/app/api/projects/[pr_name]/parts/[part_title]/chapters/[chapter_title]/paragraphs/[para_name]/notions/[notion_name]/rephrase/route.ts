@@ -1,3 +1,4 @@
+import { enforceAiRateLimit } from "@/lib/rateLimit";
 /**
  * @fileoverview Route API pour reformuler le contenu d'une Notion
  * Endpoint : POST /api/projects/{pr_name}/parts/{part_title}/chapters/{chapter_title}/paragraphs/{para_name}/notions/{notion_name}/rephrase
@@ -122,7 +123,6 @@ import {
 } from "@/utils/api-response";
 import { z, ZodError } from "zod";
 import { rephraseNotion } from "@/lib/chatbot";
-import { enforceAiRateLimit } from "@/lib/rateLimit";
 
 /**
  * Type des paramètres de route (Next.js 15+ avec App Router)
