@@ -29,6 +29,7 @@ import {
     serverErrorResponse,
 } from "@/utils/api-response";
 import { acceptInvitation, getInvitationByToken } from "@/utils/invitation-helpers";
+import { cacheService } from "@/services/cache-service";
 
 export async function PATCH(
     request: NextRequest,
@@ -54,6 +55,12 @@ export async function PATCH(
 
         // Accepter l'invitation
         const invitation = await acceptInvitation(token);
+
+        // Les listes de projets de l'invité et de l'hôte (collaborateurs) ont changé : on vide leur cache
+        await Promise.all([
+            cacheService.del(`projects:user:${userId}`),
+            cacheService.del(`projects:user:${invitationCheck.host_id}`),
+        ]);
 
         return successResponse(
             "Invitation acceptée avec succès",

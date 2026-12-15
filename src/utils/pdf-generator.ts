@@ -3,14 +3,21 @@ import chromium from "@sparticuz/chromium";
 import { PassThrough } from "stream";
 import type { ProjectForExport } from "@/types/document.types";
 import { getEmbeddedPoppinsCss } from "@/lib/local-fonts";
+import { DEFAULT_EXPORT_LAYOUT, MARGIN_CM, PAGE_CM, type ExportLayout } from "@/types/document.types";
 
 /**
  * Génère le contenu HTML complet d'un projet, en s'inspirant du style de la page de prévisualisation.
  * @param project - Les données complètes du projet.
  * @returns Une chaîne de caractères contenant le HTML complet du document.
  */
-function generatePrintableHTML(project: ProjectForExport): string {
+function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout = DEFAULT_EXPORT_LAYOUT): string {
     const { pr_name, owner, parts, styles } = project;
+
+    // Mise en page choisie : marges et hauteur de la page de couverture
+    const marginCm = MARGIN_CM[layout.margins];
+    const pageCm = PAGE_CM[layout.pageSize];
+    const isLandscape = layout.orientation === "landscape";
+    const coverHeightCm = Math.round(((isLandscape ? pageCm.width : pageCm.height) - 2 * marginCm) * 10) / 10;
 
     const getCssFromStyleConfig = (config: any) => {
         if (!config) return "";
@@ -31,8 +38,8 @@ function generatePrintableHTML(project: ProjectForExport): string {
 
             @media print {
                 @page {
-                    margin: 2cm;
-                    size: A4;
+                    margin: ${marginCm}cm;
+                    size: ${layout.pageSize} ${layout.orientation};
                 }
                 body {
                     margin: 0;
@@ -59,7 +66,7 @@ function generatePrintableHTML(project: ProjectForExport): string {
             }
 
             .cover-page {
-                height: 25.7cm; /* A4 height minus margins roughly */
+                height: ${coverHeightCm}cm; /* hauteur de la page moins les marges */
                 display: flex;
                 flex-direction: column;
                 align-items: center;
@@ -458,8 +465,8 @@ function generatePrintableHTML(project: ProjectForExport): string {
  * @param project - Projet avec toute sa structure.
  * @returns Stream du PDF généré.
  */
-export async function generatePDF(project: ProjectForExport): Promise<PassThrough> {
-    const htmlContent = generatePrintableHTML(project);
+export async function generatePDF(project: ProjectForExport, layout: ExportLayout = DEFAULT_EXPORT_LAYOUT): Promise<PassThrough> {
+    const htmlContent = generatePrintableHTML(project, layout);
     const stream = new PassThrough();
 
     (async () => {
@@ -492,7 +499,8 @@ export async function generatePDF(project: ProjectForExport): Promise<PassThroug
 
             // Génère le PDF en se basant sur le rendu de la page
             const pdfBuffer = await page.pdf({
-                format: 'A4',
+                format: layout.pageSize === 'Letter' ? 'Letter' : 'A4',
+                landscape: layout.orientation === 'landscape',
                 printBackground: true,
                 margin: { top: '0', right: '0', bottom: '0', left: '0' },
                 displayHeaderFooter: false,
