@@ -116,15 +116,15 @@ describe("generateImscc", () => {
         expect(manifest).toContain("imsqti_xmlv1p2/imscc_xmlv1p1/assessment");
         expect(manifest).toContain("<title>Entiers</title>");
 
-        expect(files["content/notion_n1.html"]).toContain('href="notion_n2.html"');
-        expect(files["content/part_pa1.html"]).toContain("Intro partie");
-        expect(files["content/chapter_c1.html"]).toBeUndefined(); // pas d'intro → pas de page
+        expect(files["wiki_content/notion_n1.html"]).toContain('href="notion_n2.html"');
+        expect(files["wiki_content/part_pa1.html"]).toContain("Intro partie");
+        expect(files["wiki_content/chapter_c1.html"]).toBeUndefined(); // pas d'intro → pas de page
 
         const qtiFile = Object.keys(files).find((f) => f.endsWith("assessment.xml"))!;
         expect(files[qtiFile]).toContain("cc.multiple_choice.v0p1");
         expect(files[qtiFile]).toContain('<varequal respident="response1">o2</varequal>');
         // L'exercice CODE n'a pas d'équivalent QTI : page HTML d'exercice pratique
-        const practice = Object.keys(files).find((f) => f.startsWith("content/exercises_"))!;
+        const practice = Object.keys(files).find((f) => f.startsWith("wiki_content/exercises_"))!;
         expect(files[practice]).toContain("for i in range(3):");
     });
 });

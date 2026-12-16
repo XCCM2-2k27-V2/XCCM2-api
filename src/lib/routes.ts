@@ -68,6 +68,8 @@ export const FRONT_PAGES = {
     preview: '/preview',
     bookReader: '/book-reader',
     embedEditor: '/embed/editor',
+    /** Module 9 : lecteur intégré dans un LMS (étudiants en lecture seule). */
+    embedReader: '/embed/reader',
     sandboxPlugin: '/sandbox/plugin',
 
     analytics: '/analytics',

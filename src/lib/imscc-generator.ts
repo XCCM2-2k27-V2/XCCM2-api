@@ -3,7 +3,9 @@
  *
  * Le paquet produit est importable dans Moodle, Canvas, Brightspace, Blackboard… :
  *  - imsmanifest.xml : métadonnées LOM + organisation Partie → Chapitre → Paragraphe → Notion
- *  - content/*.html  : une page web par granule (intro des parties/chapitres/paragraphes, notions)
+ *  - wiki_content/*.html : une page web par granule (intro des parties/chapitres/paragraphes, notions).
+ *    Le dossier wiki_content/ est celui que Canvas importe comme « Pages » (ailleurs, il
+ *    importe les HTML comme de simples fichiers) ; Moodle et les autres LMS l'acceptent aussi.
  *  - assessments/*   : exercices QCU / QCM / QRO / texte à trous au format QTI 1.2 (profil CC)
  *  - Les liens internes entre notions sont réécrits vers les pages du paquet.
  */
@@ -183,12 +185,12 @@ export async function generateImscc(projectId: string): Promise<ImsccResult | nu
     // Pages : granuleId → fichier, pour réécrire les liens internes
     const pageFile = new Map<string, string>();
     for (const part of project.parts) {
-        pageFile.set(part.part_id, `content/part_${part.part_id}.html`);
+        pageFile.set(part.part_id, `wiki_content/part_${part.part_id}.html`);
         for (const ch of part.chapters) {
-            pageFile.set(ch.chapter_id, `content/chapter_${ch.chapter_id}.html`);
+            pageFile.set(ch.chapter_id, `wiki_content/chapter_${ch.chapter_id}.html`);
             for (const pa of ch.paragraphs) {
-                pageFile.set(pa.para_id, `content/paragraph_${pa.para_id}.html`);
-                for (const n of pa.notions) pageFile.set(n.notion_id, `content/notion_${n.notion_id}.html`);
+                pageFile.set(pa.para_id, `wiki_content/paragraph_${pa.para_id}.html`);
+                for (const n of pa.notions) pageFile.set(n.notion_id, `wiki_content/notion_${n.notion_id}.html`);
             }
         }
     }
@@ -196,7 +198,7 @@ export async function generateImscc(projectId: string): Promise<ImsccResult | nu
         html.replace(/href="([^"]*)"/g, (all, href: string) => {
             for (const [id, file] of pageFile) {
                 // Seules les notions ont toujours une page ; les intros vides n'en ont pas
-                if (file.startsWith("content/notion_") && href.includes(id)) return `href="${file.replace("content/", "")}"`;
+                if (file.startsWith("wiki_content/notion_") && href.includes(id)) return `href="${file.replace("wiki_content/", "")}"`;
             }
             return all;
         });
@@ -244,7 +246,7 @@ ${qti.join("\n")}
         }
         if (htmlFallback.length > 0) {
             const resId = nextId("R_ex_");
-            const file = `content/exercises_${resId}.html`;
+            const file = `wiki_content/exercises_${resId}.html`;
             zip.add(file, htmlPage(`Exercices pratiques — ${label}`, htmlFallback.join("<hr>"), lang));
             resources.push(`<resource identifier="${resId}" type="webcontent" href="${file}"><file href="${file}"/></resource>`);
             items += `<item identifier="I_${resId}" identifierref="${resId}"><title>${xml(`Exercices pratiques — ${label}`)}</title></item>`;

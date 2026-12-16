@@ -12,7 +12,7 @@ import {
 import { recordNotionEdit } from '../lib/granule-history.js';
 import { indexNotionSafe } from '../lib/ai/retrieval.js';
 import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
-import { SYNAPSE_RESTORE_PATH, SYNAPSE_RESTORE_SCOPE, type RestoredDocument } from '../lib/synapse-notify.js';
+import { SYNAPSE_INTERNAL_SCOPE, SYNAPSE_RESTORE_PATH, SYNAPSE_REVOKE_PATH, type RestoredDocument } from '../lib/synapse-notify.js';
 import type { IncomingMessage } from 'node:http';
 
 /**
@@ -449,9 +449,10 @@ const server = new Server({
         }
     },
 
-    // Module 8 : l'API annonce une restauration de version (POST /internal/restore)
+    // Module 8 : annonces de l'API (restauration de version, retrait d'un collaborateur)
     async onRequest({ request, response, instance }) {
-        if (request.method !== 'POST' || !request.url?.startsWith(SYNAPSE_RESTORE_PATH)) return;
+        const path = request.url?.split('?')[0];
+        if (request.method !== 'POST' || (path !== SYNAPSE_RESTORE_PATH && path !== SYNAPSE_REVOKE_PATH)) return;
         const reply = (status: number, body: Record<string, unknown>) => {
             response.writeHead(status, { 'Content-Type': 'application/json' });
             response.end(JSON.stringify(body));
@@ -464,24 +465,45 @@ const server = new Server({
                 throw null;
             }
             const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
-            if (payload.scope !== SYNAPSE_RESTORE_SCOPE) {
+            if (payload.scope !== SYNAPSE_INTERNAL_SCOPE) {
                 reply(403, { success: false });
                 throw null;
             }
-            const body = (await readJsonBody(request)) as { documents?: RestoredDocument[] };
-            let replaced = 0;
-            for (const doc of body.documents ?? []) {
-                const open = instance.documents.get(doc.name);
-                if (!open) continue; // document fermé : il sera rechargé depuis la base
-                replaceDocumentContent(open, sanitizeRichContent(doc.html ?? ''));
-                pendingEditors.delete(doc.name);
-                replaced++;
+
+            if (path === SYNAPSE_RESTORE_PATH) {
+                const body = (await readJsonBody(request)) as { documents?: RestoredDocument[] };
+                let replaced = 0;
+                for (const doc of body.documents ?? []) {
+                    const open = instance.documents.get(doc.name);
+                    if (!open) continue; // document fermé : il sera rechargé depuis la base
+                    replaceDocumentContent(open, sanitizeRichContent(doc.html ?? ''));
+                    pendingEditors.delete(doc.name);
+                    replaced++;
+                }
+                console.log(`[Synapse] Restauration annoncée : ${replaced} document(s) ouvert(s) mis à jour`);
+                reply(200, { success: true, replaced });
+            } else {
+                // Retrait d'un collaborateur : ses connexions sont fermées ; à la reconnexion,
+                // onAuthenticate refuse les documents du projet dont il a été retiré.
+                const body = (await readJsonBody(request)) as { userId?: string };
+                let closed = 0;
+                if (body.userId) {
+                    for (const document of instance.documents.values()) {
+                        for (const connection of document.getConnections()) {
+                            const user = (connection.context as { user?: { id?: string } } | undefined)?.user;
+                            if (user?.id === body.userId) {
+                                connection.close();
+                                closed++;
+                            }
+                        }
+                    }
+                }
+                console.log(`[Synapse] Accès retiré : ${closed} connexion(s) fermée(s)`);
+                reply(200, { success: true, closed });
             }
-            console.log(`[Synapse] Restauration annoncée : ${replaced} document(s) ouvert(s) mis à jour`);
-            reply(200, { success: true, replaced });
         } catch (error) {
             if (error !== null) {
-                console.error('[Synapse] Annonce de restauration refusée :', error);
+                console.error('[Synapse] Annonce refusée :', error);
                 if (!response.headersSent) reply(401, { success: false });
             }
         }

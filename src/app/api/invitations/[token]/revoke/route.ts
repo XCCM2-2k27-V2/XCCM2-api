@@ -23,6 +23,7 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { cacheService } from "@/services/cache-service";
+import { notifySynapseAccessRevoked } from "@/lib/synapse-notify";
 import {
     successResponse,
     errorResponse,
@@ -68,13 +69,14 @@ export async function DELETE(
         await prisma.invitation.delete({
             where: { id: invitation.id },
         });
-        await cacheService.del(`projects:user:${invitation.guest_id}`);
 
-        // Les listes de projets de l'hôte et de l'invité ont changé : on vide leur cache
-        await Promise.all([
-            cacheService.del(`projects:user:${invitation.host_id}`),
-            cacheService.del(`projects:user:${invitation.guest_id}`),
-        ]);
+        // Les listes de projets de tous les membres affichent les collaborateurs : on les vide toutes
+        await cacheService.invalidateProjectLists();
+
+        // Un collaborateur retiré ne doit plus pouvoir éditer en direct (connexion Synapse fermée)
+        if (invitation.invitation_state === "Accepted") {
+            await notifySynapseAccessRevoked(invitation.guest_id);
+        }
 
         return successResponse(
             "Invitation révoquée avec succès",

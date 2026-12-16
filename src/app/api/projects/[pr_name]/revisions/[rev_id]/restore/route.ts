@@ -146,7 +146,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 part_number: part.part_number,
                 part_intro: part.part_intro ? sanitizeRichContent(part.part_intro) : null,
                 parent_pr: project.pr_id,
-                owner_id: userId,
+                owner_id: part.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
             },
         }));
         const chapters = snapshot.structure.flatMap((part) =>
@@ -156,7 +156,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 chapter_number: chapter.chapter_number,
                 chapter_intro: chapter.chapter_intro ? sanitizeRichContent(chapter.chapter_intro) : null,
                 parent_part: part.part_id,
-                owner_id: userId,
+                owner_id: chapter.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
             }))
         );
         const paragraphs = snapshot.structure.flatMap((part) =>
@@ -167,7 +167,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                     para_number: para.para_number,
                     para_intro: para.para_intro ? sanitizeRichContent(para.para_intro) : null,
                     parent_chapter: chapter.chapter_id,
-                    owner_id: userId,
+                    owner_id: para.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
                 }))
             )
         );
@@ -180,7 +180,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                         notion_number: notion.notion_number,
                         notion_content: sanitizeRichContent(notion.notion_content),
                         parent_para: para.para_id,
-                        owner_id: userId,
+                        owner_id: notion.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
                     }))
                 )
             )
@@ -188,6 +188,10 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         await prisma.$transaction(
             async (tx) => {
+                // L'historique des notions (« qui a fait quoi ») serait effacé par la cascade :
+                // on le relit pour le remettre en place sur les notions restaurées.
+                const history = await tx.granuleRevision.findMany({ where: { project_id: project.pr_id } });
+
                 // Étape 1 : supprimer l'arbre actuel (les Parts en cascade effacent tout)
                 await tx.part.deleteMany({ where: { parent_pr: project.pr_id } });
 
@@ -197,6 +201,10 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 if (chapters.length) await tx.chapter.createMany({ data: chapters });
                 if (paragraphs.length) await tx.paragraph.createMany({ data: paragraphs });
                 if (notions.length) await tx.notion.createMany({ data: notions });
+
+                const restoredNotionIds = new Set(notions.map((n) => n.notion_id));
+                const keptHistory = history.filter((h) => restoredNotionIds.has(h.notion_id));
+                if (keptHistory.length) await tx.granuleRevision.createMany({ data: keptHistory });
 
                 // Étape 3 : métadonnées du projet
                 await tx.project.update({
