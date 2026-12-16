@@ -318,30 +318,43 @@ describe("recherche dans les noms", () => {
 });
 
 describe("ensureProjectIndexed", () => {
-    it("n'indexe pas un projet déjà indexé au format courant", async () => {
-        prismaMock.coursePassage.findFirst.mockResolvedValue({ passage_id: "x" });
+    it("ne réindexe rien quand toutes les notions sont au format courant", async () => {
+        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }, { notion_id: "n2" }]);
+        prismaMock.coursePassage.findMany.mockResolvedValue([{ notion_id: "n1" }, { notion_id: "n2" }]);
         expect(await ensureProjectIndexed("proj1")).toBe(true);
-        expect(prismaMock.coursePassage.findFirst).toHaveBeenCalledWith({
+        expect(prismaMock.coursePassage.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: { project_id: "proj1", content_hash: { startsWith: `${INDEX_VERSION}:` } },
-            select: { passage_id: true },
-        });
-        expect(prismaMock.notion.findMany).not.toHaveBeenCalled();
+        }));
+        expect(prismaMock.notion.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("complète un cours indexé en partie : seules les notions manquantes sont indexées", async () => {
+        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }, { notion_id: "n2" }, { notion_id: "n3" }]);
+        prismaMock.coursePassage.findMany.mockResolvedValue([{ notion_id: "n1" }]);
+        prismaMock.notion.findUnique.mockResolvedValue(notionFixture("<p>Une file</p>"));
+        prismaMock.coursePassage.findFirst
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ passage_id: "x" });
+        expect(await ensureProjectIndexed("proj1")).toBe(true);
+        expect(prismaMock.notion.findUnique.mock.calls.map(([a]) => a.where.notion_id)).toEqual(["n2", "n3"]);
+        expect(prismaMock.coursePassage.createMany).toHaveBeenCalledTimes(2);
     });
 
     it("indexe à la volée un cours existant jamais indexé", async () => {
+        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }]);
+        prismaMock.coursePassage.findMany.mockResolvedValue([]);
         prismaMock.coursePassage.findFirst
-            .mockResolvedValueOnce(null) // pas d'index
             .mockResolvedValueOnce(null) // indexNotion : pas d'ancien hash
             .mockResolvedValueOnce({ passage_id: "x" }); // après indexation
-        prismaMock.notion.findMany.mockResolvedValue([{ notion_id: "n1" }]);
         prismaMock.notion.findUnique.mockResolvedValue(notionFixture("<p>Une pile</p>"));
         expect(await ensureProjectIndexed("proj1")).toBe(true);
         expect(prismaMock.coursePassage.createMany).toHaveBeenCalledTimes(1);
     });
 
     it("renvoie false pour un cours sans notion", async () => {
-        prismaMock.coursePassage.findFirst.mockResolvedValue(null);
         prismaMock.notion.findMany.mockResolvedValue([]);
+        prismaMock.coursePassage.findMany.mockResolvedValue([]);
         expect(await ensureProjectIndexed("proj1")).toBe(false);
     });
 });

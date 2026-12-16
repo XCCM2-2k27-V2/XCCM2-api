@@ -167,6 +167,7 @@ import { ZodError } from "zod";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
 import { indexNotionSafe } from "@/lib/ai/retrieval";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 
 type RouteParams = {
     params: Promise<{
@@ -314,7 +315,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
             data: {
                 notion_name: validatedData.notion_name,
                 notion_number: validatedData.notion_number,
-                notion_content: validatedData.notion_content,
+                notion_content: validatedData.notion_content ? sanitizeRichContent(validatedData.notion_content) : validatedData.notion_content,
                 parent_para: paragraph.para_id,
                 owner_id: userId,
             },

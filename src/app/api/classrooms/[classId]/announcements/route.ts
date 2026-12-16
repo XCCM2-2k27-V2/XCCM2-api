@@ -166,7 +166,6 @@ export async function POST(
                 author: {
                     select: { user_id: true, firstname: true, lastname: true, profile_picture: true },
                 },
-                comments: [],
             },
         });
 
@@ -182,7 +181,8 @@ export async function POST(
             await prisma.notification.createMany({ data: notificationData });
         }
 
-        return successResponse("Annonce publiée avec succès", { announcement }, 201);
+        // Une annonce qui vient d'être publiée n'a pas encore de commentaire
+        return successResponse("Annonce publiée avec succès", { announcement: { ...announcement, comments: [] } }, 201);
     } catch (error) {
         return serverErrorResponse("Erreur lors de la publication", error instanceof Error ? error.message : undefined);
     }

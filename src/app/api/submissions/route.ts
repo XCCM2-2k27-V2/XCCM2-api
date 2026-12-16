@@ -10,6 +10,8 @@ import {
     unauthorizedResponse,
 } from "@/utils/api-response";
 import { gradeWithModel, type AiGrade } from "@/lib/ai/grading";
+import { isAiConfigured } from "@/lib/ai/provider";
+import { enforceAiRateLimit } from "@/lib/rateLimit";
 import { getExerciseMaxPoints } from "@/lib/analytics/scoring";
 import {
     collectGranuleIds,
@@ -325,6 +327,11 @@ export async function GET(request: NextRequest) {
     }
 }
 
+/** Vrai si la correction par l'IA est configurée (sinon aucun appel au modèle, donc pas de limite). */
+function hasAiGradingKey(): boolean {
+    return isAiConfigured();
+}
+
 /**
  * Proposition de note par l'IA, via le point d'accès unique au modèle (src/lib/ai/provider.ts).
  * @returns null si l'IA n'est pas configurée ou a échoué
@@ -470,7 +477,9 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
-                // Sinon : l'IA évalue le sens, pas les mots
+                // Sinon : l'IA évalue le sens, pas les mots (appel au modèle : limite de débit)
+                const limitedQro = hasAiGradingKey() ? await enforceAiRateLimit(userId, "grading") : null;
+                if (limitedQro) return limitedQro;
                 const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
@@ -518,6 +527,8 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
+                const limitedQroa = hasAiGradingKey() ? await enforceAiRateLimit(userId, "grading") : null;
+                if (limitedQroa) return limitedQroa;
                 const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected: expectedContext, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
@@ -545,6 +556,15 @@ export async function POST(request: NextRequest) {
                     feedback = "❌ Aucun code fourni.";
                     break;
                 }
+
+                if (!hasAiGradingKey()) {
+                    score = null;
+                    feedback = "💻 Mode Démo : Votre code a été soumis. L'évaluation IA n'est pas configurée.";
+                    break;
+                }
+
+                const limitedCode = await enforceAiRateLimit(userId, "grading");
+                if (limitedCode) return limitedCode;
 
                 try {
                     const prompt = `Tu es un expert en programmation et un correcteur automatique.

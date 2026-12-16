@@ -65,6 +65,7 @@ describe("rateLimit", () => {
         redisDown();
         const result = await rateLimit("ai:x:u1", 5, 900, { failClosed: true });
         expect(result.allowed).toBe(false);
+        expect(result.unavailable).toBe(true);
     });
 });
 
@@ -94,7 +95,10 @@ describe("enforceAiRateLimit", () => {
     it("bloque si Redis est indisponible", async () => {
         redisDown();
         const response = await enforceAiRateLimit("user-1");
-        expect(response?.status).toBe(429);
+        expect(response?.status).toBe(503);
+        expect(response?.headers.get("Retry-After")).toBe("60");
+        const body = await response!.json();
+        expect(body.message).toMatch(/momentanément indisponible/);
     });
 
     it("lit les limites dans le .env", async () => {

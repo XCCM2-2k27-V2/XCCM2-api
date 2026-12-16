@@ -53,6 +53,18 @@ describe("POST /api/auth/login", () => {
         expect(res.status).toBe(401);
     });
 
+    it("retourne 401 (et non 500) pour un compte Google ou GitHub sans mot de passe", async () => {
+        vi.mocked(prisma.user.findUnique).mockResolvedValue({
+            user_id: "u1", email: "user@test.io", password: null,
+            firstname: "J", lastname: "B", org: null, occupation: null,
+            profile_picture: null, role: "user",
+            created_at: new Date(), updated_at: new Date(),
+        } as any);
+
+        const res = await POST(makeRequest({ email: "user@test.io", password: "Password123!" }));
+        expect(res.status).toBe(401);
+    });
+
     it("retourne 401 si le mot de passe est incorrect", async () => {
         const hash = await hashPassword("CorrectPassword123!");
         vi.mocked(prisma.user.findUnique).mockResolvedValue({
@@ -67,13 +79,13 @@ describe("POST /api/auth/login", () => {
     });
 
     it("retourne 429 quand le rate limit est atteint", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 900 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 900, unavailable: false });
         const res = await POST(makeRequest({ email: "user@test.io", password: "Password123!" }));
         expect(res.status).toBe(429);
     });
 
     it("retourne 422 pour un email invalide (Zod)", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 4, resetInSeconds: 900 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 4, resetInSeconds: 900, unavailable: false });
         const res = await POST(makeRequest({ email: "not-an-email", password: "Password123!" }));
         expect(res.status).toBe(422);
     });

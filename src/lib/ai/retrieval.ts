@@ -231,16 +231,30 @@ export function searchSnapshot(structure: unknown, question: string, k = 4): Fou
 }
 
 /**
- * Indexe le projet s'il ne l'est pas encore au format courant (cours créés avant
- * l'assistant, ou index d'une version précédente). Renvoie true si le projet a au moins
- * un passage indexé, false si le cours est vide ou si l'indexation a échoué.
+ * Indexe les notions du projet qui ne le sont pas encore au format courant : cours créés
+ * avant l'assistant, index d'une version précédente, ou cours indexé en partie (une seule
+ * notion modifiée depuis). Les notions déjà indexées ne sont pas retraitées.
+ * Renvoie true si le projet a au moins un passage indexé, false si le cours est vide ou
+ * si l'indexation a échoué.
  */
 export async function ensureProjectIndexed(projectId: string): Promise<boolean> {
   const current = { project_id: projectId, content_hash: { startsWith: `${INDEX_VERSION}:` } };
-  if (await prisma.coursePassage.findFirst({ where: current, select: { passage_id: true } })) {
-    return true;
-  }
-  await indexProjectSafe(projectId);
+  const [notions, indexed] = await Promise.all([
+    prisma.notion.findMany({
+      where: { paragraph: { chapter: { part: { parent_pr: projectId } } } },
+      select: { notion_id: true },
+    }),
+    prisma.coursePassage.findMany({
+      where: current,
+      select: { notion_id: true },
+      distinct: ['notion_id'],
+    }),
+  ]);
+  const done = new Set(indexed.map((p) => p.notion_id));
+  const missing = notions.filter((n) => !done.has(n.notion_id));
+  if (missing.length === 0) return done.size > 0;
+
+  for (const n of missing) await indexNotionSafe(n.notion_id);
   return !!(await prisma.coursePassage.findFirst({ where: current, select: { passage_id: true } }));
 }
 

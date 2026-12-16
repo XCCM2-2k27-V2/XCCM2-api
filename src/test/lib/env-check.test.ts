@@ -21,7 +21,8 @@ describe("checkEnv", () => {
             original[key] = process.env[key];
             delete process.env[key];
         });
-        process.env.NODE_ENV = "test";
+        // NODE_ENV est en lecture seule dans les types de Node ; on le fixe quand même pour le test
+        (process.env as Record<string, string | undefined>).NODE_ENV = "test";
         process.env.JWT_SECRET = "test-value";
         process.env.DATABASE_URL = "test-value";
         // Par défaut : MinIO (comme Docker local)
