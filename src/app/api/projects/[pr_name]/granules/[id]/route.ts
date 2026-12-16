@@ -14,6 +14,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { recordNotionEdit } from "@/lib/granule-history";
 import { indexNotionSafe, indexParagraphSafe } from "@/lib/ai/retrieval";
 import { learningObjectivesSchema } from "@/utils/validation";
 import { realtimeService } from "@/services/realtime-service";
@@ -161,7 +162,8 @@ async function resolveGranuleAccess(
     if (!project) return { status: "no-granule" };
     // Modification : refusée à un invité en lecture seule (le front le bloque aussi,
     // mais seul le serveur peut le garantir).
-    if (write && project.owner_id !== userId && project.invitations.every((i) => i.role === "VIEWER")) {
+    // Module 8 : seuls le propriétaire et les éditeurs modifient (lecteurs et commentateurs refusés).
+    if (write && project.owner_id !== userId && project.invitations.every((i) => i.role !== "EDITOR")) {
         return { status: "read-only" };
     }
     return { status: "ok", project: { pr_id: project.pr_id }, granule };
@@ -396,43 +398,20 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
                 if (newContent !== undefined) {
 
-                    const lastRevision = await prisma.granuleRevision.findFirst({
-                        where: { notion_id: id },
-                        orderBy: { created_at: "desc" },
-                        select: { author_id: true, content_after: true },
-                    });
-
-                    const contentChanged = newContent !== contentBefore;
-                    const authorChanged  = !lastRevision || lastRevision.author_id !== userId;
-                    // Enregistrer tout changement de contenu, quel que soit l'auteur
-                    const shouldRecord = contentChanged
-                        || (authorChanged && newContent !== (lastRevision?.content_after ?? null));
-
-                    if (shouldRecord) {
-                        prisma.granuleRevision.create({
-                            data: {
-                                notion_id:      id,
-                                project_id:     project.pr_id,
-                                author_id:      userId,
-                                content_before: contentBefore ?? '',
-                                content_after:  newContent,
-                            },
-                        }).then(async () => {
-                            const count = await prisma.granuleRevision.count({ where: { notion_id: id } });
-                            if (count > 30) {
-                                const oldest = await prisma.granuleRevision.findMany({
-                                    where: { notion_id: id },
-                                    orderBy: { created_at: "asc" },
-                                    take: count - 30,
-                                    select: { id: true },
-                                });
-                                await prisma.granuleRevision.deleteMany({
-                                    where: { id: { in: oldest.map((r) => r.id) } },
-                                });
-                            }
-                        }).catch((err: unknown) => {
-                            console.error("[granule/PATCH] Révision non enregistrée :", err);
+                    // Historique (Module 8) : avant → après, attribué à l'auteur ; les sauvegardes
+                    // rapprochées d'un même auteur sont regroupées (voir lib/granule-history).
+                    // Attendue avant la réponse : sur une plateforme serverless (Vercel), la
+                    // fonction s'arrête à la réponse et une écriture non attendue peut se perdre.
+                    // Un échec de l'historique ne doit pas faire échouer l'enregistrement du contenu.
+                    try {
+                        await recordNotionEdit(prisma, {
+                            notionId: id,
+                            authorId: userId,
+                            before: contentBefore ?? '',
+                            after: newContent,
                         });
+                    } catch (err: unknown) {
+                        console.error("[granule/PATCH] Révision non enregistrée :", err);
                     }
                 }
                 break;
@@ -837,9 +816,10 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     const trashed = await findInTrash(id);
     const project = projects.find((p) => p.pr_id === trashed?.project_id);
     if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
-    // Restaurer modifie le projet : refusé à un invité en lecture seule.
+    // Restaurer modifie le projet : réservé au propriétaire et aux éditeurs
+    // (lecteurs et commentateurs refusés, comme pour PATCH et DELETE).
     if (project.owner_id !== userId
-        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role === "VIEWER")) {
+        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role !== "EDITOR")) {
         return forbiddenResponse(READ_ONLY_MESSAGE);
     }
 

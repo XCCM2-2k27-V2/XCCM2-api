@@ -23,7 +23,7 @@
  *         required: false
  *         schema:
  *           type: string
- *           enum: [pdf, docx]
+ *           enum: [pdf, docx, imscc]
  *           default: pdf
  *         description: Format du document à exporter
  *     responses:
@@ -69,8 +69,9 @@ import prisma from "@/lib/prisma";
 import fs from "fs";
 import path from "path";
 import { getProjectForExport, generateDocument } from "@/lib/document-service";
+import { generateImscc } from "@/lib/imscc-generator";
 import { DEFAULT_EXPORT_LAYOUT, type ExportLayout } from "@/types/document.types";
-import { errorResponse, notFoundResponse } from "@/utils/api-response";
+import { errorResponse, forbiddenResponse, notFoundResponse } from "@/utils/api-response";
 import type { DocumentFormat } from "@/types/document.types";
 
 type RouteParams = {
@@ -96,12 +97,13 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         // Récupère le format depuis les query params (défaut: pdf)
         const { searchParams } = new URL(request.url);
-        const format = (searchParams.get("format") || "pdf") as DocumentFormat;
+        const requestedFormat = searchParams.get("format") || "pdf";
 
         // Validation du format
-        if (!["pdf", "docx"].includes(format)) {
-            return errorResponse("Format invalide. Utilisez 'pdf' ou 'docx'", undefined, 400);
+        if (!["pdf", "docx", "imscc"].includes(requestedFormat)) {
+            return errorResponse("Format invalide. Utilisez 'pdf', 'docx' ou 'imscc'", undefined, 400);
         }
+        const format = requestedFormat as DocumentFormat;
 
         // Options de mise en page (par défaut : A4, portrait, marges normales)
         const pageSize = searchParams.get("pageSize") || DEFAULT_EXPORT_LAYOUT.pageSize;
@@ -139,6 +141,35 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         if (!project) {
             return notFoundResponse("Projet non trouvé");
+        }
+
+        // Module 9 : paquet IMS Common Cartridge pour les LMS (Moodle, Canvas…)
+        if (requestedFormat === "imscc") {
+            // Le paquet contient les bonnes réponses des exercices : réservé au propriétaire
+            // et aux éditeurs (les étudiants ajoutés en lecteur par un LMS en sont exclus).
+            const editable = await prisma.project.findFirst({
+                where: {
+                    pr_name,
+                    OR: [
+                        { owner_id: userId },
+                        { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } },
+                    ],
+                },
+                select: { pr_id: true },
+            });
+            if (!editable) {
+                return forbiddenResponse("L'export pour LMS est réservé au propriétaire du projet et à ses éditeurs.");
+            }
+            const imscc = await generateImscc(editable.pr_id);
+            if (!imscc) return notFoundResponse("Impossible de récupérer les données du projet");
+            return new NextResponse(new Uint8Array(imscc.buffer), {
+                headers: {
+                    "Content-Type": "application/vnd.ims.imsccv1p1",
+                    "Content-Disposition": `attachment; filename="${imscc.fileName}"`,
+                    "Content-Length": imscc.buffer.length.toString(),
+                    "Cache-Control": "no-cache",
+                },
+            });
         }
 
         // Récupère la structure complète du projet

@@ -19,7 +19,7 @@ $string['xccm_base_url_desc']   = 'Public URL of the XCCM2 frontend (embed + pro
 $string['xccm_base_url_rewrite_hint'] = 'The frontend must proxy /api/* to the XCCM2 API (Next.js rewrites).';
 $string['nonewmodules']         = 'No XCCM2 activities in this course';
 $string['xccm_api_secret']      = 'API secret';
-$string['xccm_api_secret_desc'] = 'Shared secret between Moodle and XCCM2 (must match PLUGIN_API_SECRET in the XCCM2 .env).';
+$string['xccm_api_secret_desc'] = 'Secret of this Moodle site in XCCM2: its entry in PLUGIN_SITE_SECRETS (recommended, one secret per site) or PLUGIN_API_SECRET in the XCCM2 .env.';
 
 $string['error_no_baseurl']  = 'XCCM2 base URL is not configured. Contact your administrator.';
 $string['error_no_secret']   = 'XCCM2 API secret is not configured. Contact your administrator.';
@@ -34,3 +34,16 @@ $string['exports_empty']   = 'No saved copies yet.';
 $string['save_to_moodle']  = 'Save a copy in Moodle (PDF)';
 $string['export_saving']   = 'Generating and saving…';
 $string['export_saved']    = 'Copy saved in Moodle. You can download it below.';
+
+// ── Module 9 ──
+$string['xccm:edit']                    = 'Open the XCCM2 editor (teacher)';
+$string['project_choice']               = 'XCCM2 project';
+$string['project_choice_help']          = 'Pick one of your existing XCCM2 projects, or "New project" to type a name (the project is created on first launch).';
+$string['project_new']                  = '— New project —';
+$string['student_access']               = 'Student access (collaborative mode)';
+$string['student_access_help']          = 'Reader: students read the course and do the exercises. Commenter: they can also comment. Editor: they edit the course with the teacher.';
+$string['student_access_viewer']        = 'Reader (read and exercises)';
+$string['student_access_commentator']   = 'Commenter (read and comment)';
+$string['student_access_editor']        = 'Editor (edit the course)';
+$string['link_account']        = 'Link my XCCM2 account';
+$string['link_account_help']   = 'Once the account is linked, come back to this page and refresh it.';

@@ -59,7 +59,7 @@ async function resolveProject(pr_name: string, userId: string) {
         { owner_id: userId },
         {
           invitations: {
-            some: { guest_id: userId, invitation_state: 'Accepted' },
+            some: { guest_id: userId, invitation_state: 'Accepted', role: 'EDITOR' },
           },
         },
       ],

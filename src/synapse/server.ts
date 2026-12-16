@@ -9,8 +9,11 @@ import {
     isYDocEffectivelyEmpty,
     hasSubstantialHtml,
 } from '../lib/ydoc-seed.js';
+import { recordNotionEdit } from '../lib/granule-history.js';
 import { indexNotionSafe } from '../lib/ai/retrieval.js';
 import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
+import { SYNAPSE_INTERNAL_SCOPE, SYNAPSE_RESTORE_PATH, SYNAPSE_REVOKE_PATH, type RestoredDocument } from '../lib/synapse-notify.js';
+import type { IncomingMessage } from 'node:http';
 
 /**
  * Synapse Server - Hocuspocus implementation for real-time collaboration
@@ -26,6 +29,131 @@ import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
  * et le rechargement après déconnexion restent cohérents.
  */
 const PORT = process.env.PORT || process.env.SYNAPSE_PORT || 1234;
+type CollaborationRole = 'OWNER' | 'EDITOR' | 'COMMENTATOR' | 'VIEWER';
+
+async function getCollaborationRoleForDocument(documentName: string, userId: string): Promise<CollaborationRole | null> {
+    const resolveRole = (ownerId: string, invitationRole?: string): CollaborationRole | null => {
+        if (ownerId === userId) return 'OWNER';
+        if (!invitationRole) return null;
+        if (invitationRole === 'EDITOR' || invitationRole === 'COMMENTATOR' || invitationRole === 'VIEWER') {
+            return invitationRole;
+        }
+        return null;
+    };
+
+    if (documentName.startsWith('part-')) {
+        const partId = documentName.replace('part-', '');
+        const part = await prisma.part.findUnique({
+            where: { part_id: partId },
+            select: {
+                project: {
+                    select: {
+                        owner_id: true,
+                        invitations: {
+                            where: { guest_id: userId, invitation_state: 'Accepted' },
+                            select: { role: true },
+                            take: 1,
+                        },
+                    },
+                },
+            },
+        });
+        if (!part?.project) return null;
+        return resolveRole(part.project.owner_id, part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('chapter-')) {
+        const chapterId = documentName.replace('chapter-', '');
+        const chapter = await prisma.chapter.findUnique({
+            where: { chapter_id: chapterId },
+            select: {
+                part: {
+                    select: {
+                        project: {
+                            select: {
+                                owner_id: true,
+                                invitations: {
+                                    where: { guest_id: userId, invitation_state: 'Accepted' },
+                                    select: { role: true },
+                                    take: 1,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!chapter?.part?.project) return null;
+        return resolveRole(chapter.part.project.owner_id, chapter.part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('paragraph-')) {
+        const paragraphId = documentName.replace('paragraph-', '');
+        const paragraph = await prisma.paragraph.findUnique({
+            where: { para_id: paragraphId },
+            select: {
+                chapter: {
+                    select: {
+                        part: {
+                            select: {
+                                project: {
+                                    select: {
+                                        owner_id: true,
+                                        invitations: {
+                                            where: { guest_id: userId, invitation_state: 'Accepted' },
+                                            select: { role: true },
+                                            take: 1,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!paragraph?.chapter?.part?.project) return null;
+        return resolveRole(paragraph.chapter.part.project.owner_id, paragraph.chapter.part.project.invitations[0]?.role);
+    }
+
+    if (documentName.startsWith('notion-')) {
+        const notionId = documentName.replace('notion-', '');
+        const notion = await prisma.notion.findUnique({
+            where: { notion_id: notionId },
+            select: {
+                paragraph: {
+                    select: {
+                        chapter: {
+                            select: {
+                                part: {
+                                    select: {
+                                        project: {
+                                            select: {
+                                                owner_id: true,
+                                                invitations: {
+                                                    where: { guest_id: userId, invitation_state: 'Accepted' },
+                                                    select: { role: true },
+                                                    take: 1,
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        });
+        if (!notion?.paragraph?.chapter?.part?.project) return null;
+        return resolveRole(
+            notion.paragraph.chapter.part.project.owner_id,
+            notion.paragraph.chapter.part.project.invitations[0]?.role
+        );
+    }
+
+    return null;
+}
 
 // Startup env check
 console.log('[Synapse] ENV check:', {
@@ -34,6 +162,61 @@ console.log('[Synapse] ENV check:', {
     NODE_ENV: process.env.NODE_ENV ?? 'undefined',
     PORT: process.env.PORT ?? 'undefined (using fallback)',
 });
+
+// Module 8 : auteurs des modifications reçues depuis le dernier enregistrement de chaque document,
+// pour attribuer l'historique (« qui a fait quoi ») à la bonne personne.
+const pendingEditors = new Map<string, Map<string, number>>();
+
+function takeMainEditor(documentName: string): string | null {
+    const editors = pendingEditors.get(documentName);
+    pendingEditors.delete(documentName);
+    if (!editors || editors.size === 0) return null;
+    // Plusieurs personnes dans la même fenêtre d'enregistrement : la plus active est retenue.
+    return [...editors.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+
+/** Origine des modifications faites par le serveur lors d'une restauration (pas d'auteur). */
+const RESTORE_ORIGIN = 'xccm-restore';
+
+function readJsonBody(request: IncomingMessage, maxBytes = 20 * 1024 * 1024): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > maxBytes) {
+                reject(new Error('Corps trop volumineux'));
+                request.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        request.on('end', () => {
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+            } catch (error) {
+                reject(error);
+            }
+        });
+        request.on('error', reject);
+    });
+}
+
+/**
+ * Module 8 : remplace le contenu d'un document ouvert par la version restaurée.
+ * Les éditeurs connectés reçoivent la mise à jour en direct, et le prochain
+ * enregistrement de Synapse sauvegarde la version restaurée (et non l'ancienne).
+ */
+function replaceDocumentContent(document: Y.Doc, html: string): void {
+    const restored = loadYdocFromGranule(null, html || '<p></p>');
+    document.transact(() => {
+        const fragment = document.getXmlFragment('prosemirror');
+        fragment.delete(0, fragment.length);
+    }, RESTORE_ORIGIN);
+    Y.applyUpdate(document, Y.encodeStateAsUpdate(restored), RESTORE_ORIGIN);
+    restored.destroy();
+}
 
 const server = new Server({
     port: Number(PORT),
@@ -66,6 +249,15 @@ const server = new Server({
             if (!userId) {
                 throw new Error('Token invalide: userId manquant');
             }
+            const role = await getCollaborationRoleForDocument(data.documentName, userId);
+            if (!role) {
+                throw new Error('Aucun accès à ce document');
+            }
+            // Module 8 : lecteurs et commentateurs reçoivent les mises à jour
+            // mais Hocuspocus rejette toute modification venant de leur connexion.
+            if (role === 'VIEWER' || role === 'COMMENTATOR') {
+                data.connectionConfig.readOnly = true;
+            }
 
             const user = await prisma.user.findUnique({
                 where: { user_id: userId },
@@ -89,12 +281,21 @@ const server = new Server({
                     id: user.user_id,
                     name: `${user.firstname} ${user.lastname}`,
                     email: user.email,
+                    collaborationRole: role,
                 },
             };
         } catch (error) {
             console.error('[Synapse] ❌ Erreur d\'authentification:', error);
             throw new Error('Authentication échouée');
         }
+    },
+
+    async onChange(data) {
+        const userId = (data.context as { user?: { id?: string } } | undefined)?.user?.id;
+        if (!userId || !data.documentName.startsWith('notion-')) return;
+        const editors = pendingEditors.get(data.documentName) ?? new Map<string, number>();
+        editors.set(userId, (editors.get(userId) ?? 0) + 1);
+        pendingEditors.set(data.documentName, editors);
     },
 
     async onLoadDocument(data) {
@@ -166,17 +367,16 @@ const server = new Server({
 
             if (documentName.startsWith('notion-')) {
                 const notionId = documentName.replace('notion-', '');
+                const existing = await prisma.notion.findUnique({
+                    where: { notion_id: notionId },
+                    select: { notion_content: true },
+                });
                 // Ne pas écraser un HTML/restore substantiel avec un CRDT vide
                 // (race déconnexion après restore, ou éditeur monté avant sync).
-                if (ydocEmpty) {
-                    const existing = await prisma.notion.findUnique({
-                        where: { notion_id: notionId },
-                        select: { notion_content: true },
-                    });
-                    if (hasSubstantialHtml(existing?.notion_content)) {
-                        console.log(`[Synapse] Skip empty ydoc over substantial HTML: ${documentName}`);
-                        return;
-                    }
+                if (ydocEmpty && hasSubstantialHtml(existing?.notion_content)) {
+                    console.log(`[Synapse] Skip empty ydoc over substantial HTML: ${documentName}`);
+                    pendingEditors.delete(documentName);
+                    return;
                 }
                 await prisma.notion.update({
                     where: { notion_id: notionId },
@@ -185,6 +385,16 @@ const server = new Server({
                         ...(html != null ? { notion_content: html } : {}),
                     } as any,
                 });
+                // Historique (Module 8) : non bloquant, une erreur ici ne doit pas faire échouer l'enregistrement
+                const editorId = takeMainEditor(documentName);
+                if (editorId && html != null && existing) {
+                    recordNotionEdit(prisma, {
+                        notionId,
+                        authorId: editorId,
+                        before: existing.notion_content ?? '',
+                        after: html,
+                    }).catch((err) => console.error(`[Synapse] Historique non enregistré pour ${documentName}:`, err));
+                }
                 await indexNotionSafe(notionId);
             } else if (documentName.startsWith('part-')) {
                 const partId = documentName.replace('part-', '');
@@ -227,9 +437,78 @@ const server = new Server({
 
             console.log(`[Synapse] ✅ Stored ${documentName}`);
         } catch (error) {
+            // Le granule a été supprimé ou recréé (restauration de version, suppression,
+            // réinitialisation) pendant qu'un éditeur l'avait ouvert : rien à enregistrer.
+            if ((error as { code?: string })?.code === 'P2025') {
+                console.warn(`[Synapse] ⚠️ ${documentName} n'existe plus, enregistrement ignoré.`);
+                return;
+            }
+            // Ne pas relancer : l'erreur ne serait pas interceptée et arrêterait
+            // le serveur de collaboration pour tous les utilisateurs.
             console.error(`[Synapse] Error storing document ${documentName}:`, error);
-            throw error;
         }
+    },
+
+    // Module 8 : annonces de l'API (restauration de version, retrait d'un collaborateur)
+    async onRequest({ request, response, instance }) {
+        const path = request.url?.split('?')[0];
+        if (request.method !== 'POST' || (path !== SYNAPSE_RESTORE_PATH && path !== SYNAPSE_REVOKE_PATH)) return;
+        const reply = (status: number, body: Record<string, unknown>) => {
+            response.writeHead(status, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(body));
+        };
+        try {
+            const secret = process.env.JWT_SECRET;
+            const token = (request.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            if (!secret || !token) {
+                reply(401, { success: false });
+                throw null;
+            }
+            const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+            if (payload.scope !== SYNAPSE_INTERNAL_SCOPE) {
+                reply(403, { success: false });
+                throw null;
+            }
+
+            if (path === SYNAPSE_RESTORE_PATH) {
+                const body = (await readJsonBody(request)) as { documents?: RestoredDocument[] };
+                let replaced = 0;
+                for (const doc of body.documents ?? []) {
+                    const open = instance.documents.get(doc.name);
+                    if (!open) continue; // document fermé : il sera rechargé depuis la base
+                    replaceDocumentContent(open, sanitizeRichContent(doc.html ?? ''));
+                    pendingEditors.delete(doc.name);
+                    replaced++;
+                }
+                console.log(`[Synapse] Restauration annoncée : ${replaced} document(s) ouvert(s) mis à jour`);
+                reply(200, { success: true, replaced });
+            } else {
+                // Retrait d'un collaborateur : ses connexions sont fermées ; à la reconnexion,
+                // onAuthenticate refuse les documents du projet dont il a été retiré.
+                const body = (await readJsonBody(request)) as { userId?: string };
+                let closed = 0;
+                if (body.userId) {
+                    for (const document of instance.documents.values()) {
+                        for (const connection of document.getConnections()) {
+                            const user = (connection.context as { user?: { id?: string } } | undefined)?.user;
+                            if (user?.id === body.userId) {
+                                connection.close();
+                                closed++;
+                            }
+                        }
+                    }
+                }
+                console.log(`[Synapse] Accès retiré : ${closed} connexion(s) fermée(s)`);
+                reply(200, { success: true, closed });
+            }
+        } catch (error) {
+            if (error !== null) {
+                console.error('[Synapse] Annonce refusée :', error);
+                if (!response.headersSent) reply(401, { success: false });
+            }
+        }
+        // Réponse envoyée : empêcher la réponse par défaut de Hocuspocus
+        throw null;
     },
 
     async onConnect() {

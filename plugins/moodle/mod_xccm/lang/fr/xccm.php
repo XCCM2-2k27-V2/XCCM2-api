@@ -19,7 +19,7 @@ $string['xccm_base_url_desc']   = 'URL publique du frontend XCCM2 (iframe + API 
 $string['xccm_base_url_rewrite_hint'] = 'Le frontend doit proxyfier /api/* vers l\'API XCCM2 (rewrites Next.js).';
 $string['nonewmodules']         = 'Aucune activité XCCM2 dans ce cours';
 $string['xccm_api_secret']      = 'Secret API';
-$string['xccm_api_secret_desc'] = 'Secret partagé entre Moodle et XCCM2 (doit correspondre à PLUGIN_API_SECRET dans le .env de XCCM2).';
+$string['xccm_api_secret_desc'] = 'Secret de ce site Moodle dans XCCM2 : son entrée dans PLUGIN_SITE_SECRETS (recommandé, un secret par site) ou PLUGIN_API_SECRET dans le .env de XCCM2.';
 
 $string['error_no_baseurl']  = 'L\'URL de base XCCM2 n\'est pas configurée. Contactez votre administrateur.';
 $string['error_no_secret']   = 'Le secret API XCCM2 n\'est pas configuré. Contactez votre administrateur.';
@@ -34,3 +34,16 @@ $string['exports_empty']   = 'Aucune copie enregistrée pour le moment.';
 $string['save_to_moodle']  = 'Enregistrer une copie dans Moodle (PDF)';
 $string['export_saving']   = 'Génération et enregistrement en cours…';
 $string['export_saved']    = 'Copie enregistrée dans Moodle. Vous pouvez la télécharger ci-dessous.';
+
+// ── Module 9 ──
+$string['xccm:edit']                    = 'Ouvrir l\'éditeur XCCM2 (enseignant)';
+$string['project_choice']               = 'Projet XCCM2';
+$string['project_choice_help']          = 'Choisissez un de vos projets XCCM2 existants, ou « Nouveau projet » pour saisir un nom (le projet sera créé à la première ouverture).';
+$string['project_new']                  = '— Nouveau projet —';
+$string['student_access']               = 'Accès des étudiants (mode collaboratif)';
+$string['student_access_help']          = 'Lecteur : les étudiants lisent le cours et font les exercices. Commentateur : ils peuvent en plus commenter. Éditeur : ils modifient le cours avec l\'enseignant.';
+$string['student_access_viewer']        = 'Lecteur (lecture et exercices)';
+$string['student_access_commentator']   = 'Commentateur (lecture et commentaires)';
+$string['student_access_editor']        = 'Éditeur (modification du cours)';
+$string['link_account']        = 'Lier mon compte XCCM2';
+$string['link_account_help']   = 'Une fois le compte lié, revenez sur cette page et actualisez-la.';

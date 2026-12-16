@@ -6,13 +6,18 @@
  *   1. Supprime l'arbre complet actuel (Parts → Chapters → Paras → Notions) via Cascade
  *   2. Recrée l'arbre depuis le snapshot en forçant les MÊMES ObjectIds MongoDB
  *      → Les ClassroomProject.doc_id et autres références existantes restent valides
+ *   Les étapes 1 et 2 sont faites dans une transaction : en cas d'erreur, rien n'est perdu.
+ *   3. Annonce la restauration à Synapse, qui remplace le contenu des documents ouverts
+ *      (sinon les éditeurs connectés réenregistreraient l'ancien contenu par-dessus).
  */
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { indexProjectSafe } from "@/lib/ai/retrieval";
 import { cacheService } from "@/services/cache-service";
+import { createProjectRevision } from "@/lib/project-snapshot";
 import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
+import { notifySynapseRestore, type RestoredDocument } from "@/lib/synapse-notify";
 import {
     successResponse,
     errorResponse,
@@ -124,87 +129,123 @@ export async function POST(request: NextRequest, context: RouteParams) {
 
         const snapshot = revision.snapshot as unknown as Snapshot;
 
-        // ── Étape 1 : Supprimer l'arbre actuel (les Parts en cascade effacent tout) ──
-        await prisma.part.deleteMany({ where: { parent_pr: project.pr_id } });
-        console.log(`🗑️ Arbre actuel du projet ${pr_name} supprimé pour restauration`);
+        // ── Étape 0 (module 8) : sauvegarde de sécurité de l'état actuel ──
+        // Permet d'annuler une restauration faite par erreur.
+        const dateLabel = new Date().toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+        const backup = await createProjectRevision(
+            project,
+            userId,
+            `Sauvegarde auto avant restauration (${dateLabel})`.slice(0, 100),
+            // La version restaurée ne doit pas être purgée par cette sauvegarde
+            { protectedIds: [revision.id] }
+        );
 
-        // ── Étape 2 : Recréer l'arbre depuis le snapshot ──
-        // On force les mêmes ObjectIds pour ne pas invalider de références extérieures
-        for (const part of snapshot.structure) {
-            await prisma.part.create({
-                data: {
-                    part_id: part.part_id,
-                    part_title: part.part_title,
-                    part_number: part.part_number,
-                    part_intro: part.part_intro ? sanitizeRichContent(part.part_intro) : null,
-                    parent_pr: project.pr_id,
-                    owner_id: userId,
-                },
-            });
+        // ── Étapes 1 à 3 dans une transaction : tout ou rien ──
+        const parts = snapshot.structure.map((part) => ({
+            data: {
+                part_id: part.part_id,
+                part_title: part.part_title,
+                part_number: part.part_number,
+                part_intro: part.part_intro ? sanitizeRichContent(part.part_intro) : null,
+                parent_pr: project.pr_id,
+                owner_id: part.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
+            },
+        }));
+        const chapters = snapshot.structure.flatMap((part) =>
+            part.chapters.map((chapter) => ({
+                chapter_id: chapter.chapter_id,
+                chapter_title: chapter.chapter_title,
+                chapter_number: chapter.chapter_number,
+                chapter_intro: chapter.chapter_intro ? sanitizeRichContent(chapter.chapter_intro) : null,
+                parent_part: part.part_id,
+                owner_id: chapter.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
+            }))
+        );
+        const paragraphs = snapshot.structure.flatMap((part) =>
+            part.chapters.flatMap((chapter) =>
+                chapter.paragraphs.map((para) => ({
+                    para_id: para.para_id,
+                    para_name: para.para_name,
+                    para_number: para.para_number,
+                    para_intro: para.para_intro ? sanitizeRichContent(para.para_intro) : null,
+                    parent_chapter: chapter.chapter_id,
+                    owner_id: para.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
+                }))
+            )
+        );
+        const notions = snapshot.structure.flatMap((part) =>
+            part.chapters.flatMap((chapter) =>
+                chapter.paragraphs.flatMap((para) =>
+                    para.notions.map((notion) => ({
+                        notion_id: notion.notion_id,
+                        notion_name: notion.notion_name,
+                        notion_number: notion.notion_number,
+                        notion_content: sanitizeRichContent(notion.notion_content),
+                        parent_para: para.para_id,
+                        owner_id: notion.owner_id || userId, // créateur d'origine conservé (« qui a fait quoi »)
+                    }))
+                )
+            )
+        );
 
-            for (const chapter of part.chapters) {
-                await prisma.chapter.create({
+        await prisma.$transaction(
+            async (tx) => {
+                // L'historique des notions (« qui a fait quoi ») serait effacé par la cascade :
+                // on le relit pour le remettre en place sur les notions restaurées.
+                const history = await tx.granuleRevision.findMany({ where: { project_id: project.pr_id } });
+
+                // Étape 1 : supprimer l'arbre actuel (les Parts en cascade effacent tout)
+                await tx.part.deleteMany({ where: { parent_pr: project.pr_id } });
+
+                // Étape 2 : recréer l'arbre en forçant les mêmes ObjectIds
+                // (pour ne pas invalider de références extérieures)
+                if (parts.length) await tx.part.createMany({ data: parts.map((p) => p.data) });
+                if (chapters.length) await tx.chapter.createMany({ data: chapters });
+                if (paragraphs.length) await tx.paragraph.createMany({ data: paragraphs });
+                if (notions.length) await tx.notion.createMany({ data: notions });
+
+                const restoredNotionIds = new Set(notions.map((n) => n.notion_id));
+                const keptHistory = history.filter((h) => restoredNotionIds.has(h.notion_id));
+                if (keptHistory.length) await tx.granuleRevision.createMany({ data: keptHistory });
+
+                // Étape 3 : métadonnées du projet
+                await tx.project.update({
+                    where: { pr_id: project.pr_id },
                     data: {
-                        chapter_id: chapter.chapter_id,
-                        chapter_title: chapter.chapter_title,
-                        chapter_number: chapter.chapter_number,
-                        chapter_intro: chapter.chapter_intro ? sanitizeRichContent(chapter.chapter_intro) : null,
-                        parent_part: part.part_id,
-                        owner_id: userId,
+                        description: snapshot.project.description ?? undefined,
+                        category: snapshot.project.category ?? undefined,
+                        level: snapshot.project.level ?? undefined,
+                        tags: snapshot.project.tags ?? undefined,
+                        author: snapshot.project.author ?? undefined,
+                        language: snapshot.project.language ?? undefined,
                     },
                 });
-
-                for (const para of chapter.paragraphs) {
-                    await prisma.paragraph.create({
-                        data: {
-                            para_id: para.para_id,
-                            para_name: para.para_name,
-                            para_number: para.para_number,
-                            para_intro: para.para_intro ? sanitizeRichContent(para.para_intro) : null,
-                            parent_chapter: chapter.chapter_id,
-                            owner_id: userId,
-                        },
-                    });
-
-                    for (const notion of para.notions) {
-                        await prisma.notion.create({
-                            data: {
-                                notion_id: notion.notion_id,
-                                notion_name: notion.notion_name,
-                                notion_number: notion.notion_number,
-                                notion_content: sanitizeRichContent(notion.notion_content),
-                                parent_para: para.para_id,
-                                owner_id: userId,
-                            },
-                        });
-                    }
-                }
-            }
-        }
-
-        // ── Étape 3 : Mettre à jour les métadonnées du projet depuis le snapshot ──
-        await prisma.project.update({
-            where: { pr_id: project.pr_id },
-            data: {
-                description: snapshot.project.description ?? undefined,
-                category: snapshot.project.category ?? undefined,
-                level: snapshot.project.level ?? undefined,
-                tags: snapshot.project.tags ?? undefined,
-                author: snapshot.project.author ?? undefined,
-                language: snapshot.project.language ?? undefined,
             },
-        });
+            { maxWait: 10_000, timeout: 60_000 }
+        );
+        console.log(`🗑️ Arbre du projet ${pr_name} remplacé par la révision ${rev_id}`);
+
+        // ── Étape 4 : annoncer la restauration à Synapse (documents ouverts) ──
+        const restoredDocuments: RestoredDocument[] = [
+            ...parts.map((p) => ({ name: `part-${p.data.part_id}`, html: p.data.part_intro ?? "" })),
+            ...chapters.map((c) => ({ name: `chapter-${c.chapter_id}`, html: c.chapter_intro ?? "" })),
+            ...paragraphs.map((p) => ({ name: `paragraph-${p.para_id}`, html: p.para_intro ?? "" })),
+            ...notions.map((n) => ({ name: `notion-${n.notion_id}`, html: n.notion_content })),
+        ];
+        const synapseNotified = await notifySynapseRestore(restoredDocuments);
 
         // 🔎 Réindexer le contenu restauré pour l'assistant IA
         await indexProjectSafe(project.pr_id);
 
-        // ── Étape 4 : Les métadonnées restaurées figurent dans la liste des projets ──
+        // ── Étape 5 : Les métadonnées restaurées figurent dans la liste des projets ──
         await cacheService.invalidateProjectLists();
 
         console.log(`✅ Projet ${pr_name} restauré depuis la révision ${rev_id}`);
 
         return successResponse("Projet restauré avec succès depuis la révision", {
             restored_revision_id: rev_id,
+            backup_revision_id: backup.id,
+            synapse_notified: synapseNotified,
             label: revision.label,
             restored_at: new Date().toISOString(),
         });

@@ -68,6 +68,10 @@ export const FRONT_PAGES = {
     preview: '/preview',
     bookReader: '/book-reader',
     embedEditor: '/embed/editor',
+    /** Module 9 : lecteur intégré dans un LMS (étudiants en lecture seule). */
+    embedReader: '/embed/reader',
+    /** Module 9 : confirmation de la liaison d'un compte à un LMS. */
+    lmsLink: '/lms-link',
     sandboxPlugin: '/sandbox/plugin',
 
     analytics: '/analytics',
@@ -110,6 +114,18 @@ const classroom = (classId: string) => `/api/classrooms/${seg(classId)}`;
 const doc = (id: string) => `/api/documents/${seg(id)}`;
 const invitation = (token: string) => `/api/invitations/${seg(token)}`;
 
+/** Préfixe commun à des routes (middleware : startsWith). */
+export const API_PREFIXES = {
+    /** Toutes les routes de l'API (exclusion des fichiers statiques, réponses CORS). */
+    api: '/api/',
+    lti: '/api/lti/',
+    cron: '/api/cron/',
+    invitations: '/api/invitations/',
+    /** Pages NextAuth de l'API (src/app/auth/…) et documentation Swagger (src/app/docs). */
+    authPages: '/auth',
+    docsPage: '/docs',
+} as const;
+
 export const API_ROUTES = {
     health: '/api/health',
     docs: '/api/docs',
@@ -136,6 +152,8 @@ export const API_ROUTES = {
         sessionToken: '/api/auth/session-token',
         bridge: '/api/auth/bridge',
         external: '/api/auth/external',
+        /** Module 9 : projets accessibles à un utilisateur d'un LMS (plugin Moodle). */
+        externalProjects: '/api/auth/external/projects',
         /** Routes gérées par NextAuth (src/app/api/auth/[...nextauth]). */
         nextAuth: {
             signIn: '/api/auth/signin',
@@ -149,6 +167,17 @@ export const API_ROUTES = {
         /** Connexion par un fournisseur externe (NextAuth) : google, azure-ad, github… */
         signIn: (provider: string, callbackUrl?: string) =>
             withQuery(`/api/auth/signin/${seg(provider)}`, callbackUrl ? `callbackUrl=${seg(callbackUrl)}` : ''),
+    },
+
+    /** Module 9 : liaison explicite d'un compte XCCM2 existant à un LMS. */
+    lmsLink: '/api/lms/link',
+
+    /** Module 9 : LTI 1.3 (Moodle, Canvas…). */
+    lti: {
+        login: '/api/lti/login',
+        launch: '/api/lti/launch',
+        jwks: '/api/lti/jwks',
+        config: '/api/lti/config',
     },
 
     ai: {
@@ -240,6 +269,8 @@ export const API_ROUTES = {
     projects: {
         list: '/api/projects',
         detail: project,
+        /** Module 8 : journal d'activité du projet. */
+        activity: (prName: string) => `${project(prName)}/activity`,
         blame: (prName: string) => `${project(prName)}/blame`,
         comments: (prName: string) => `${project(prName)}/comments`,
         comment: (prName: string, commentId: string) => `${project(prName)}/comments/${seg(commentId)}`,
@@ -249,6 +280,8 @@ export const API_ROUTES = {
         granuleRevisions: (prName: string, id: string) => `${project(prName)}/granules/${seg(id)}/revisions`,
         invitations: (prName: string) => `${project(prName)}/invitations`,
         invitationsEmail: (prName: string) => `${project(prName)}/invitations/email`,
+        /** Module 8 : changer le rôle d'un collaborateur. */
+        invitation: (prName: string, invitationId: string) => `${project(prName)}/invitations/${seg(invitationId)}`,
         like: (prName: string) => `${project(prName)}/like`,
         move: (prName: string) => `${project(prName)}/move`,
         publish: (prName: string) => `${project(prName)}/publish`,

@@ -6,6 +6,7 @@ import crypto from "crypto";
 import prisma from "@/lib/prisma";
 import { cacheService } from "@/services/cache-service";
 import { InvitationEmailData } from "@/types/invitation.types";
+import { FRONT_PAGES, frontUrl } from "@/lib/routes";
 
 /**
  * Génère un token unique et sécurisé pour une invitation
@@ -27,7 +28,8 @@ export function generateInvitationToken(): string {
 export async function createInvitation(
     projectId: string,
     guestId: string,
-    hostId: string
+    hostId: string,
+    role: "EDITOR" | "COMMENTATOR" | "VIEWER" = "EDITOR"
 ) {
     const token = generateInvitationToken();
 
@@ -41,19 +43,33 @@ export async function createInvitation(
         },
     });
 
-    if (existingInvitation) {
+    // Une invitation refusée peut être relancée ; en attente ou acceptée, elle bloque.
+    if (existingInvitation && existingInvitation.invitation_state !== "Rejected") {
         throw new Error("Une invitation existe déjà pour cet utilisateur sur ce projet");
     }
 
-    const invitation = await prisma.invitation.create({
-        data: {
-            pr_id: projectId,
-            guest_id: guestId,
-            host_id: hostId,
-            invitation_token: token,
-            invitation_state: "Pending",
-        },
-    });
+    const invitation = existingInvitation
+        ? await prisma.invitation.update({
+              where: { id: existingInvitation.id },
+              data: {
+                  host_id: hostId,
+                  role,
+                  invitation_token: token,
+                  invitation_state: "Pending",
+                  invited_at: new Date(),
+                  response_at: null,
+              },
+          })
+        : await prisma.invitation.create({
+              data: {
+                  pr_id: projectId,
+                  guest_id: guestId,
+                  host_id: hostId,
+                  role,
+                  invitation_token: token,
+                  invitation_state: "Pending",
+              },
+          });
 
     // Notification in-app → cloche, clic vers la page d'acceptation
     try {
@@ -78,7 +94,7 @@ export async function createInvitation(
                 user_id: guestId,
                 type: "PROJECT_INVITATION",
                 message: `${hostName} vous invite à collaborer sur « ${projectName} »`,
-                link: `/invitations/${token}`,
+                link: FRONT_PAGES.invitation(token),
             },
         });
     } catch (notifError) {
@@ -161,7 +177,7 @@ async function markInvitationNotificationRead(userId: string, token: string) {
             where: {
                 user_id: userId,
                 type: "PROJECT_INVITATION",
-                link: `/invitations/${token}`,
+                link: FRONT_PAGES.invitation(token),
                 is_read: false,
             },
             data: { is_read: true },
@@ -228,14 +244,10 @@ export async function isUserInvitedToProject(projectId: string, userId: string) 
 /**
  * Prépare les données pour l'email d'invitation
  * @param invitation - L'invitation avec ses relations
- * @param baseUrl - URL de base de l'application
  * @returns Données formatées pour l'email
  */
-export function prepareInvitationEmailData(
-    invitation: any,
-    baseUrl: string
-): InvitationEmailData {
-    const invitationLink = `${baseUrl}/invitations/${invitation.invitation_token}`;
+export function prepareInvitationEmailData(invitation: any): InvitationEmailData {
+    const invitationLink = frontUrl(FRONT_PAGES.invitation(invitation.invitation_token));
 
     return {
         guestEmail: invitation.guest.email,

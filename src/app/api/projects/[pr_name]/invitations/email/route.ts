@@ -142,7 +142,8 @@ export async function POST(
         const invitation = await createInvitation(
             project.pr_id,
             invitingUser.user_id,
-            userId
+            userId,
+            validatedData.role
         );
 
         // Récupérer l'invitation avec les relations complètes
@@ -160,12 +161,7 @@ export async function POST(
         }
 
         // Préparer les données pour l'email
-        // Utiliser une variable d'environnement explicite pour l'URL du frontend
-        const baseUrl = process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000";
-        const emailData = prepareInvitationEmailData(
-            invitationWithRelations,
-            baseUrl
-        );
+        const emailData = prepareInvitationEmailData(invitationWithRelations);
 
         // Envoyer l'email
         try {
@@ -183,6 +179,7 @@ export async function POST(
                     invitation: {
                         id: invitationWithRelations.id,
                         guest_email: invitationWithRelations.guest.email,
+                        role: invitationWithRelations.role,
                         token: invitationWithRelations.invitation_token,
                         status: invitationWithRelations.invitation_state,
                     },
@@ -199,6 +196,7 @@ export async function POST(
                 invitation: {
                     id: invitationWithRelations.id,
                     guest_email: invitationWithRelations.guest.email,
+                    role: invitationWithRelations.role,
                     token: invitationWithRelations.invitation_token,
                     status: invitationWithRelations.invitation_state,
                 },
