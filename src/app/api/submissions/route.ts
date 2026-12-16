@@ -75,7 +75,8 @@ import { FRONT_PAGES } from "@/lib/routes";
  *     description: >
  *       Corrige automatiquement QCU, QCM, textes à trous et QRO exactes. En classe (`classroom_id`),
  *       une QRO non exacte ou une QROA reçoit une proposition de note de l'IA et reste en attente
- *       de validation par l'enseignant (`status = PENDING_REVIEW`, `score = null`).
+ *       de validation par l'enseignant (`status = PENDING_REVIEW`, `score = null`). Sans `classroom_id`, la classe
+ *       est déduite des inscriptions de l'étudiant : passer par le lecteur public ne contourne pas la validation.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -88,7 +89,7 @@ import { FRONT_PAGES } from "@/lib/routes";
  *             properties:
  *               exercise_id: { type: string }
  *               answers: { type: object, description: "Réponses formatées selon le type d'exercice" }
- *               classroom_id: { type: string, description: "Classe dans laquelle l'exercice est fait (lecteur de classe)" }
+ *               classroom_id: { type: string, description: "Classe dans laquelle l'exercice est fait. Absent : la classe est déduite si l'étudiant est inscrit à une classe dont un cours contient l'exercice" }
  *     responses:
  *       201:
  *         description: Soumission enregistrée (score, feedback, status, percent, passed)
@@ -112,7 +113,7 @@ import { FRONT_PAGES } from "@/lib/routes";
  *             properties:
  *               submission_id: { type: string }
  *               classroom_id: { type: string, description: "Obligatoire si la soumission n'a pas encore de correction (classe inconnue)" }
- *               accept_ai: { type: boolean, description: "Retenir la note proposée par l'IA" }
+ *               accept_ai: { type: boolean, description: "Retenir la note proposée par l'IA (exclusif avec score)" }
  *               score: { type: number, minimum: 0, description: "Note dans le barème de l'exercice" }
  *               feedback: { type: string, nullable: true }
  *               reason: { type: string, description: "Motif d'une révision" }
@@ -144,6 +145,49 @@ async function classroomExerciseIds(classroomId: string): Promise<string[]> {
         select: { id: true },
     });
     return exercises.map((e) => e.id);
+}
+
+/**
+ * Classe dans laquelle l'étudiant fait cet exercice quand le client ne l'indique pas
+ * (lecteur public, bibliothèque…) : une classe où il est inscrit et dont un cours contient
+ * l'exercice. Sans cela, une QRO/QROA d'un élève inscrit serait notée directement par l'IA
+ * et compterait dans les statistiques de la classe sans validation de l'enseignant.
+ * Plusieurs classes possibles : la plus récemment rejointe.
+ */
+async function inferClassroom(studentId: string, exerciseId: string): Promise<ClassroomContext | null> {
+    const enrollments = await prisma.enrollment.findMany({
+        where: { student_id: studentId },
+        orderBy: { enrolled_at: "desc" },
+        select: { classroom: { select: { id: true, teacher_id: true, pass_threshold: true } } },
+    });
+    for (const { classroom } of enrollments) {
+        if (classroom && classroom.teacher_id !== studentId && (await classroomExerciseIds(classroom.id)).includes(exerciseId)) {
+            return classroom;
+        }
+    }
+    return null;
+}
+
+/**
+ * Classe de lecture d'un cours quand le client ne l'indique pas : une classe où l'étudiant est
+ * inscrit et qui contient ce projet (la plus récente). Le seuil de réussite appliqué est alors le
+ * même dans le lecteur public et dans le lecteur de classe.
+ */
+async function inferClassroomForProject(studentId: string, projectId: string): Promise<ClassroomContext | null> {
+    const enrollments = await prisma.enrollment.findMany({
+        where: { student_id: studentId },
+        orderBy: { enrolled_at: "desc" },
+        select: { classroom: { select: { id: true, teacher_id: true, pass_threshold: true } } },
+    });
+    for (const { classroom } of enrollments) {
+        if (!classroom || classroom.teacher_id === studentId) continue;
+        const link = await prisma.classroomProject.findFirst({
+            where: { classroom_id: classroom.id, project_id: projectId },
+            select: { id: true },
+        });
+        if (link) return classroom;
+    }
+    return null;
 }
 
 async function isEnrolled(studentId: string, classroomId: string): Promise<boolean> {
@@ -308,6 +352,10 @@ export async function GET(request: NextRequest) {
             }
         });
 
+        // Sans classe indiquée : celle de l'étudiant qui contient ce cours (ou cet exercice), pour que
+        // « réussi » et le déblocage de la suite soient les mêmes dans les deux lecteurs
+        if (!classroom && projectId && projectExercises) classroom = await inferClassroomForProject(userId, projectId);
+        else if (!classroom && exerciseId) classroom = await inferClassroom(userId, exerciseId);
         const threshold = classroom?.pass_threshold ?? null;
         const reviews = await reviewsBySubmission(submissions.map((s) => s.id));
         const data: Record<string, unknown> = {
@@ -407,6 +455,8 @@ export async function POST(request: NextRequest) {
                 }
                 classroom = found;
             }
+        } else {
+            classroom = await inferClassroom(userId, exercise.id);
         }
         const inClassroom = classroom !== null;
 
@@ -609,29 +659,33 @@ FORMAT JSON STRICT :
         if (forcePending) score = null;
         const status: SubmissionStatusValue = score === null ? "PENDING_REVIEW" : "AUTO_GRADED";
 
-        const submission = await prisma.submission.create({
-            data: {
-                student_id: userId,
-                exercise_id,
-                answers,
-                score,
-                feedback,
-                status,
-            }
-        });
-
-        // En classe, une copie en attente garde sa classe et la proposition de l'IA pour l'enseignant
-        if (status === "PENDING_REVIEW" && classroom) {
-            await prisma.submissionReview.create({
+        // Soumission et correction en attente écrites ensemble : jamais l'une sans l'autre
+        const submission = await prisma.$transaction(async (tx) => {
+            const created = await tx.submission.create({
                 data: {
-                    submission_id: submission.id,
-                    classroom_id: classroom.id,
-                    ai_score: aiScore,
-                    ai_feedback: aiFeedback,
-                    grade_history: [],
-                },
+                    student_id: userId,
+                    exercise_id,
+                    answers,
+                    score,
+                    feedback,
+                    status,
+                }
             });
-        }
+
+            // En classe, une copie en attente garde sa classe et la proposition de l'IA pour l'enseignant
+            if (status === "PENDING_REVIEW" && classroom) {
+                await tx.submissionReview.create({
+                    data: {
+                        submission_id: created.id,
+                        classroom_id: classroom.id,
+                        ai_score: aiScore,
+                        ai_feedback: aiFeedback,
+                        grade_history: [],
+                    },
+                });
+            }
+            return created;
+        });
 
         // Prévenir l'enseignant qu'une copie attend sa validation (sans bloquer la réponse)
         if (status === "PENDING_REVIEW" && classroom) {
@@ -682,6 +736,10 @@ const reviewSchema = z.object({
 }).refine((d) => d.accept_ai === true || d.score !== undefined, {
     message: "Indiquez une note (score) ou validez la proposition de l'IA (accept_ai)",
     path: ["score"],
+}).refine((d) => !(d.accept_ai === true && d.score !== undefined), {
+    // Sinon la note de l'enseignant serait présentée comme la proposition de l'IA validée
+    message: "Choisissez : valider la proposition de l'IA (accept_ai) ou donner votre note (score), pas les deux",
+    path: ["accept_ai"],
 });
 
 /**
@@ -748,19 +806,22 @@ export async function PATCH(request: NextRequest) {
         }
         score = Math.round(score * 100) / 100;
 
+        // Commentaire affiché à l'étudiant :
+        // - celui de l'enseignant s'il en donne un ;
+        // - celui de l'IA, présenté comme validé, UNIQUEMENT quand la note retenue est la sienne ;
+        // - sinon l'ancien commentaire, sauf s'il venait de l'IA ou de l'attente de correction :
+        //   il décrirait une autre note.
+        const MACHINE_FEEDBACK = /^(🤖|📝|💻)/u;
         let feedback: string | null;
         if (input.feedback !== undefined) feedback = input.feedback || null;
-        else if (input.accept_ai && review?.ai_feedback) feedback = `🤖 (IA, validé par l'enseignant) ${review.ai_feedback}`;
-        else feedback = submission.status === "PENDING_REVIEW" || submission.score === null ? null : submission.feedback;
+        else if (input.accept_ai && review?.ai_feedback) feedback = `🤖 Note proposée par l'IA et validée par l'enseignant. ${review.ai_feedback}`;
+        else if (submission.score === null || submission.status === "PENDING_REVIEW") feedback = null;
+        else feedback = submission.feedback && !MACHINE_FEEDBACK.test(submission.feedback) ? submission.feedback : null;
 
         const previousStatus = submission.status ?? (submission.score === null ? "PENDING_REVIEW" : "AUTO_GRADED");
         const isRevision = previousStatus !== "PENDING_REVIEW";
         const now = new Date();
 
-        const updated = await prisma.submission.update({
-            where: { id: submission.id },
-            data: { score, feedback, status: "GRADED" },
-        });
 
         // Historique : la note remplacée est conservée dans la correction
         const previous = {
@@ -771,21 +832,28 @@ export async function PATCH(request: NextRequest) {
             changed_at: now,
             reason: input.reason ?? null,
         };
-        const savedReview = await prisma.submissionReview.upsert({
-            where: { submission_id: submission.id },
-            create: {
-                submission_id: submission.id,
-                classroom_id: classroom.id,
-                reviewed_by: userId,
-                reviewed_at: now,
-                grade_history: [previous],
-            },
-            update: {
-                reviewed_by: userId,
-                reviewed_at: now,
-                grade_history: { push: previous },
-            },
-        });
+        // Note et historique écrits ensemble : l'historique ne peut pas manquer une note
+        const [updated, savedReview] = await prisma.$transaction([
+            prisma.submission.update({
+                where: { id: submission.id },
+                data: { score, feedback, status: "GRADED" },
+            }),
+            prisma.submissionReview.upsert({
+                where: { submission_id: submission.id },
+                create: {
+                    submission_id: submission.id,
+                    classroom_id: classroom.id,
+                    reviewed_by: userId,
+                    reviewed_at: now,
+                    grade_history: [previous],
+                },
+                update: {
+                    reviewed_by: userId,
+                    reviewed_at: now,
+                    grade_history: { push: previous },
+                },
+            }),
+        ]);
 
         try {
             await prisma.notification.create({
