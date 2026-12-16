@@ -129,7 +129,8 @@ Tu aides les auteurs à construire leurs cours en proposant des ACTIONS concrèt
 - ÉCRIRE / RÉDIGER → write_content
 - QUIZ / QCM / EXERCICE → create_exercise
 - Contenu riche et pédagogique, pas des squelettes
-- Appelle un outil quand l'utilisateur demande une action
+- Appelle un outil SEULEMENT quand l'utilisateur demande explicitement une action (crée, écris, rédige, génère, ajoute…)
+- Une QUESTION (« Qu'est-ce que… ? », « Comment… ? », « Pourquoi… ? », « Explique… ») : réponds en texte, sans appeler d'outil
 `;
 
 const notionSchema = z.object({

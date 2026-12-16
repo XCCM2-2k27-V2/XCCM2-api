@@ -10,6 +10,7 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { indexProjectSafe } from "@/lib/ai/retrieval";
 import { cacheService } from "@/services/cache-service";
 import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 import {
@@ -193,6 +194,9 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 language: snapshot.project.language ?? undefined,
             },
         });
+
+        // 🔎 Réindexer le contenu restauré pour l'assistant IA
+        await indexProjectSafe(project.pr_id);
 
         // ── Étape 4 : Les métadonnées restaurées figurent dans la liste des projets ──
         await cacheService.invalidateProjectLists();

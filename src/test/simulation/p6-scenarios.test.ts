@@ -3,7 +3,7 @@
  *
  * Les vraies routes de l'API s'exécutent sur une base en mémoire (memory-db.ts) qui garde
  * l'état d'une situation à l'autre : un enseignant prépare son cours, un étudiant y travaille,
- * l'enseignant corrige. Seule l'IA (Hugging Face) est simulée.
+ * l'enseignant corrige. Seul le modèle d'IA est simulé.
  * Lancer : npx vitest run src/test/simulation --reporter=verbose
  */
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
@@ -16,10 +16,9 @@ const { db, ai } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/prisma", () => ({ default: new Proxy({}, { get: (_t, p) => db.current.client()[p as string] }) }));
-vi.mock("@huggingface/inference", () => ({
-    HfInference: vi.fn(function () {
-        return { textGeneration: vi.fn(async () => { if (ai.reply instanceof Error) throw ai.reply; return { generated_text: ai.reply }; }) };
-    }),
+vi.mock("ai", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("ai")>()),
+    generateText: vi.fn(async () => { if (ai.reply instanceof Error) throw ai.reply; return { text: ai.reply }; }),
 }));
 // Limite de débit de l'IA : toujours autorisée dans la simulation (testée à part)
 vi.mock("@/lib/rateLimit", () => ({ enforceAiRateLimit: vi.fn().mockResolvedValue(null) }));
@@ -53,7 +52,7 @@ const answer = (user: string, exercise_id: string, answers: unknown, classroom_i
 const W: Record<string, string> = {};
 
 beforeAll(() => {
-    process.env.HUGGINGFACE_API_KEY = "simulation";
+    process.env.MISTRAL_API_KEY = "simulation";
     vi.spyOn(console, "error").mockImplementation(() => {});
     db.current = new MemoryDb();
     const d = db.current;

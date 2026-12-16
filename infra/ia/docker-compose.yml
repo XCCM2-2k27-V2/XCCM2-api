@@ -1,0 +1,38 @@
+# Service d'inférence du modèle hébergé (module 4).
+#   docker compose -f infra/ia/docker-compose.yml up -d
+# Puis dans le .env de l'API :
+#   AI_PROVIDER="hosted"
+#   AI_BASE_URL="http://localhost:11434/v1"
+#   AI_MODEL="xccm2-pedagogue"
+# Aucun contenu de cours ne quitte le serveur.
+services:
+  ollama:
+    image: ollama/ollama:0.6.2
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Télécharge le modèle de base et crée le modèle pédagogique, puis s'arrête.
+  ollama-init:
+    image: ollama/ollama:0.6.2
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: "ollama:11434"
+    volumes:
+      - ./Modelfile:/Modelfile:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - ollama pull qwen2.5:3b-instruct && ollama create xccm2-pedagogue -f /Modelfile
+    restart: "no"
+
+volumes:
+  ollama-models:

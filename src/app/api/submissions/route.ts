@@ -9,7 +9,8 @@ import {
     serverErrorResponse,
     unauthorizedResponse,
 } from "@/utils/api-response";
-import { HfInference } from "@huggingface/inference";
+import { gradeWithModel, type AiGrade } from "@/lib/ai/grading";
+import { isAiConfigured } from "@/lib/ai/provider";
 import { enforceAiRateLimit } from "@/lib/rateLimit";
 import { getExerciseMaxPoints } from "@/lib/analytics/scoring";
 import {
@@ -328,12 +329,11 @@ export async function GET(request: NextRequest) {
 
 /** Vrai si la correction par l'IA est configurée (sinon aucun appel au modèle, donc pas de limite). */
 function hasAiGradingKey(): boolean {
-    return Boolean(process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN);
+    return isAiConfigured();
 }
 
 /**
- * Proposition de note par l'IA (Hugging Face, comme aujourd'hui ; à brancher sur le point
- * d'accès unique src/lib/ai/provider.ts quand il existera, module P5).
+ * Proposition de note par l'IA, via le point d'accès unique au modèle (src/lib/ai/provider.ts).
  * @returns null si l'IA n'est pas configurée ou a échoué
  */
 async function proposeAiGrade(input: {
@@ -341,13 +341,9 @@ async function proposeAiGrade(input: {
     expected: string;
     answer: string;
     maxPoints: number;
-}): Promise<{ score: number; feedback: string } | null> {
-    const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN;
-    if (!apiKey) return null;
+}): Promise<AiGrade | null> {
     try {
-        const hf = new HfInference(apiKey);
-        const prompt = `<s>[INST] Tu es un correcteur automatique expert.
-Évalue la réponse de l'étudiant par rapport à la réponse attendue pour la question donnée.
+        const prompt = `Évalue la réponse de l'étudiant par rapport à la réponse attendue pour la question donnée.
 Donne un score sur ${input.maxPoints} et un feedback constructif en français.
 
 QUESTION : ${input.question}
@@ -358,23 +354,9 @@ FORMAT JSON STRICT :
 {
   "score": number,
   "feedback": "string"
-} [/INST]`;
-
-        const response = await hf.textGeneration({
-            model: "mistralai/Mistral-7B-Instruct-v0.2",
-            inputs: prompt,
-            parameters: { max_new_tokens: 500, temperature: 0.1, return_full_text: false }
-        });
-
-        const raw = response.generated_text || "{}";
-        const jsonMatch = raw.match(/\{[\s\S]*\}/);
-        const result = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-        const score = Number(result.score);
-        if (!Number.isFinite(score)) return null;
-        return {
-            score: Math.round(Math.min(input.maxPoints, Math.max(0, score)) * 100) / 100,
-            feedback: String(result.feedback || "Évaluation terminée."),
-        };
+}`;
+        const grade = await gradeWithModel(prompt, input.maxPoints);
+        return grade && { ...grade, feedback: grade.feedback || "Évaluation terminée." };
     } catch (e) {
         console.error("Erreur proposition de note IA:", e);
         return null;
@@ -575,9 +557,7 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
-                const apiKey = process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN;
-
-                if (!apiKey) {
+                if (!hasAiGradingKey()) {
                     score = null;
                     feedback = "💻 Mode Démo : Votre code a été soumis. L'évaluation IA n'est pas configurée.";
                     break;
@@ -587,8 +567,7 @@ export async function POST(request: NextRequest) {
                 if (limitedCode) return limitedCode;
 
                 try {
-                    const hf = new HfInference(apiKey);
-                    const prompt = `<s>[INST] Tu es un expert en programmation et un correcteur automatique.
+                    const prompt = `Tu es un expert en programmation et un correcteur automatique.
 Évalue le code fourni par l'étudiant pour l'exercice suivant.
 Langage : ${language}
 Énoncé : ${questionText}
@@ -606,20 +585,16 @@ FORMAT JSON STRICT :
 {
   "score": number,
   "feedback": "string"
-} [/INST]`;
+}`;
 
-                    const response = await hf.textGeneration({
-                        model: "mistralai/Mistral-7B-Instruct-v0.2",
-                        inputs: prompt,
-                        parameters: { max_new_tokens: 500, temperature: 0.1, return_full_text: false }
-                    });
-
-                    const raw = response.generated_text || "{}";
-                    const jsonMatch = raw.match(/\{[\s\S]*\}/);
-                    const result = JSON.parse(jsonMatch ? jsonMatch[0] : raw);
-
-                    score = Math.min(maxPoints, Math.max(0, result.score || 0));
-                    feedback = `🤖 (IA) ${result.feedback || "Code évalué."}`;
+                    const grade = await gradeWithModel(prompt, maxPoints);
+                    if (!grade) {
+                        score = null;
+                        feedback = "💻 Mode Démo : Votre code a été soumis. L'évaluation IA n'est pas configurée.";
+                        break;
+                    }
+                    score = grade.score;
+                    feedback = `🤖 (IA) ${grade.feedback || "Code évalué."}`;
                 } catch (e) {
                     console.error("Erreur correction IA CODE:", e);
                     score = null;

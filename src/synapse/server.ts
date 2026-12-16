@@ -9,6 +9,7 @@ import {
     isYDocEffectivelyEmpty,
     hasSubstantialHtml,
 } from '../lib/ydoc-seed.js';
+import { indexNotionSafe } from '../lib/ai/retrieval.js';
 import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
 
 /**
@@ -184,6 +185,7 @@ const server = new Server({
                         ...(html != null ? { notion_content: html } : {}),
                     } as any,
                 });
+                await indexNotionSafe(notionId);
             } else if (documentName.startsWith('part-')) {
                 const partId = documentName.replace('part-', '');
                 if (ydocEmpty) {
