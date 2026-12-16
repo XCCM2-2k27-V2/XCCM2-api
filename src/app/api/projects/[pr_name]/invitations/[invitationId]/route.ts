@@ -41,6 +41,7 @@ import {
     validationErrorResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { notifySynapseAccessRevoked } from "@/lib/synapse-notify";
 
 const updateRoleSchema = z.object({
     role: z.enum(["EDITOR", "COMMENTATOR", "VIEWER"]),
@@ -62,6 +63,10 @@ export async function PATCH(
             return validationErrorResponse({ role: ["Rôle invalide (EDITOR, COMMENTATOR ou VIEWER)"] }, "Rôle invalide");
         }
 
+        if (!/^[a-f\d]{24}$/i.test(invitationId)) {
+            return validationErrorResponse({ invitationId: ["Identifiant invalide"] }, "Identifiant d'invitation invalide");
+        }
+
         const project = await prisma.project.findUnique({
             where: { pr_name_owner_id: { pr_name, owner_id: userId } },
             select: { pr_id: true },
@@ -72,7 +77,7 @@ export async function PATCH(
 
         const invitation = await prisma.invitation.findFirst({
             where: { id: invitationId, pr_id: project.pr_id },
-            select: { id: true },
+            select: { id: true, guest_id: true, role: true, invitation_state: true },
         });
         if (!invitation) return errorResponse("Invitation introuvable", undefined, 404);
 
@@ -81,6 +86,12 @@ export async function PATCH(
             data: { role: parsed.data.role },
             select: { id: true, role: true, invitation_state: true },
         });
+
+        // Les connexions temps réel ouvertes gardent l'ancien rôle : on les ferme pour que
+        // la personne se reconnecte avec ses nouveaux droits (un éditeur rétrogradé ne peut plus écrire).
+        if (invitation.role !== updated.role && invitation.invitation_state === "Accepted") {
+            await notifySynapseAccessRevoked(invitation.guest_id);
+        }
 
         return successResponse("Rôle mis à jour", { invitation: updated });
     } catch (error) {

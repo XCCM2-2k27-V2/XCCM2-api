@@ -19,6 +19,7 @@ import {
     MAX_REVISIONS_LIMIT,
     applyRetentionPolicy,
     createProjectRevision,
+    retentionCutoff,
 } from "@/lib/project-snapshot";
 
 type RouteParams = {
@@ -135,11 +136,14 @@ export async function GET(request: NextRequest, context: RouteParams) {
         if (!access) return notFoundResponse("Projet non trouvé");
         const { project, role } = access;
 
-        // Purge silencieuse des versions expirées avant l'affichage
-        await applyRetentionPolicy(project);
+        // Lecture seule : aucune purge ici (un simple lecteur ne doit rien supprimer).
+        // Les versions expirées sont masquées ; elles sont supprimées à la prochaine écriture.
+        const expiry = project.revision_retention_days && project.revision_retention_days > 0
+            ? { created_at: { gte: retentionCutoff(project.revision_retention_days) } }
+            : {};
 
         const revisions = await prisma.projectRevision.findMany({
-            where: { project_id: project.pr_id },
+            where: { project_id: project.pr_id, ...expiry },
             orderBy: { created_at: "desc" },
             select: {
                 id: true,

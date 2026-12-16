@@ -45,3 +45,5 @@ $string['student_access_help']          = 'Reader: students read the course and 
 $string['student_access_viewer']        = 'Reader (read and exercises)';
 $string['student_access_commentator']   = 'Commenter (read and comment)';
 $string['student_access_editor']        = 'Editor (edit the course)';
+$string['link_account']        = 'Link my XCCM2 account';
+$string['link_account_help']   = 'Once the account is linked, come back to this page and refresh it.';

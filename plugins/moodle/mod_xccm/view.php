@@ -61,18 +61,30 @@ $project_name = $xccm->project_name;
 if ($xccm->mode === 'individual') {
     // Un projet par utilisateur : chacun est propriétaire de sa copie.
     $project_name = str_replace('{user_id}', $USER->id, $project_name);
-    $owner_email  = $USER->email;
     $access       = 'editor';
 } else {
-    // Projet partagé appartenant à l'enseignant qui a créé l'activité.
-    $owner_email = !empty($xccm->owner_email) ? $xccm->owner_email : $USER->email;
-    $access      = $isteacher ? 'editor' : ($xccm->student_access ?: 'viewer');
+    // Projet partagé : XCCM2 l'associe à l'activité au premier lancement de l'enseignant.
+    $access = $isteacher ? 'editor' : ($xccm->student_access ?: 'viewer');
 }
 
 // ── Obtention du JWT XCCM2 + droits sur le projet ────────────────────────────
-$launch = xccm_launch($base_url, $api_secret, $USER, $project_name, $owner_email, $access);
-if (!$launch) {
-    throw new moodle_exception('error_auth_failed', 'mod_xccm');
+$launch = xccm_launch($base_url, $api_secret, $USER, $project_name, $cm->id, $xccm->mode, $access, $isteacher);
+if (!empty($launch['error']) || empty($launch['token'])) {
+    $PAGE->set_url('/mod/xccm/view.php', ['id' => $cm->id]);
+    $PAGE->set_title(format_string($xccm->name));
+    $PAGE->set_heading(format_string($course->fullname));
+    echo $OUTPUT->header();
+    echo $OUTPUT->heading(format_string($xccm->name));
+    $message = !empty($launch['error']) ? $launch['error'] : get_string('error_auth_failed', 'mod_xccm');
+    echo $OUTPUT->notification(s($message), \core\output\notification::NOTIFY_WARNING);
+    if (!empty($launch['link_url'])) {
+        // Compte XCCM2 existant : son titulaire doit le lier à ce Moodle (une seule fois)
+        echo html_writer::link($launch['link_url'], get_string('link_account', 'mod_xccm'),
+            ['class' => 'btn btn-primary', 'target' => '_blank', 'rel' => 'noopener']);
+        echo html_writer::tag('p', get_string('link_account_help', 'mod_xccm'), ['class' => 'mt-3 text-muted']);
+    }
+    echo $OUTPUT->footer();
+    exit;
 }
 
 // ── URL de l'iframe : éditeur ou lecteur intégré ─────────────────────────────

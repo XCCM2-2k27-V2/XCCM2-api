@@ -214,6 +214,29 @@ describe("invité en lecture seule (VIEWER)", () => {
     });
 });
 
+describe("invité COMMENTATOR (commentaires seulement)", () => {
+    beforeEach(() => {
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: MY_PROJECT, owner_id: "proprietaire", invitations: [{ role: "COMMENTATOR" }] },
+        ]);
+    });
+
+    it("PATCH est refusé (403) et rien n'est modifié", async () => {
+        givenGranule("notion", MY_PROJECT);
+        const res = await PATCH(request("PATCH", { notion_content: "<p>texte</p>" }), params());
+        expect(res.status).toBe(403);
+        expect(mockPrisma.notion.update).not.toHaveBeenCalled();
+    });
+
+    it("DELETE est refusé (403) et rien n'est supprimé ni copié", async () => {
+        givenGranule("chapter", MY_PROJECT);
+        const res = await DELETE(request("DELETE"), params());
+        expect(res.status).toBe(403);
+        expect(mockPrisma.chapter.delete).not.toHaveBeenCalled();
+        expect(mockTrash.moveToTrash).not.toHaveBeenCalled();
+    });
+});
+
 describe("assainissement du HTML (faille XSS stockée)", () => {
     it.each([
         ["part", "part_intro"],

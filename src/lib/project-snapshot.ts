@@ -74,14 +74,15 @@ export async function buildProjectSnapshot(project: ProjectForSnapshot) {
  * - plus anciennes que `revision_retention_days` (si défini) ;
  * - au-delà de `max_revisions` (les plus anciennes d'abord).
  * `reserveSlots` laisse de la place pour une version sur le point d'être créée.
+ * `protectedIds` ne sont jamais supprimées (ex. la version en cours de restauration).
  */
-export async function applyRetentionPolicy(project: ProjectForSnapshot, reserveSlots = 0) {
+export async function applyRetentionPolicy(project: ProjectForSnapshot, reserveSlots = 0, protectedIds: string[] = []) {
     const maxRevisions = Math.min(project.max_revisions ?? DEFAULT_MAX_REVISIONS, MAX_REVISIONS_LIMIT);
+    const notProtected = protectedIds.length > 0 ? { id: { notIn: protectedIds } } : {};
 
     if (project.revision_retention_days && project.revision_retention_days > 0) {
-        const cutoff = new Date(Date.now() - project.revision_retention_days * 24 * 60 * 60 * 1000);
         await prisma.projectRevision.deleteMany({
-            where: { project_id: project.pr_id, created_at: { lt: cutoff } },
+            where: { project_id: project.pr_id, created_at: { lt: retentionCutoff(project.revision_retention_days) }, ...notProtected },
         });
     }
 
@@ -90,17 +91,31 @@ export async function applyRetentionPolicy(project: ProjectForSnapshot, reserveS
         orderBy: { created_at: "desc" },
         select: { id: true },
     });
-    const keep = Math.max(maxRevisions - reserveSlots, 0);
-    const toDelete = remaining.slice(keep).map((r) => r.id);
+    const keptProtected = remaining.filter((r) => protectedIds.includes(r.id)).length;
+    const keep = Math.max(maxRevisions - reserveSlots - keptProtected, 0);
+    const toDelete = remaining
+        .filter((r) => !protectedIds.includes(r.id))
+        .slice(keep)
+        .map((r) => r.id);
     if (toDelete.length > 0) {
         await prisma.projectRevision.deleteMany({ where: { id: { in: toDelete } } });
     }
 }
 
+/** Date avant laquelle une version est expirée. */
+export function retentionCutoff(retentionDays: number): Date {
+    return new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+}
+
 /** Crée une version nommée du projet en respectant la politique de conservation. */
-export async function createProjectRevision(project: ProjectForSnapshot, creatorId: string, label?: string | null) {
+export async function createProjectRevision(
+    project: ProjectForSnapshot,
+    creatorId: string,
+    label?: string | null,
+    options: { protectedIds?: string[] } = {}
+) {
     const snapshot = await buildProjectSnapshot(project);
-    await applyRetentionPolicy(project, 1);
+    await applyRetentionPolicy(project, 1, options.protectedIds ?? []);
     return prisma.projectRevision.create({
         data: {
             label: label || null,

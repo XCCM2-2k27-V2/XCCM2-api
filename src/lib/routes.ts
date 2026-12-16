@@ -70,6 +70,8 @@ export const FRONT_PAGES = {
     embedEditor: '/embed/editor',
     /** Module 9 : lecteur intégré dans un LMS (étudiants en lecture seule). */
     embedReader: '/embed/reader',
+    /** Module 9 : confirmation de la liaison d'un compte à un LMS. */
+    lmsLink: '/lms-link',
     sandboxPlugin: '/sandbox/plugin',
 
     analytics: '/analytics',
@@ -166,6 +168,9 @@ export const API_ROUTES = {
         signIn: (provider: string, callbackUrl?: string) =>
             withQuery(`/api/auth/signin/${seg(provider)}`, callbackUrl ? `callbackUrl=${seg(callbackUrl)}` : ''),
     },
+
+    /** Module 9 : liaison explicite d'un compte XCCM2 existant à un LMS. */
+    lmsLink: '/api/lms/link',
 
     /** Module 9 : LTI 1.3 (Moodle, Canvas…). */
     lti: {
@@ -275,6 +280,8 @@ export const API_ROUTES = {
         granuleRevisions: (prName: string, id: string) => `${project(prName)}/granules/${seg(id)}/revisions`,
         invitations: (prName: string) => `${project(prName)}/invitations`,
         invitationsEmail: (prName: string) => `${project(prName)}/invitations/email`,
+        /** Module 8 : changer le rôle d'un collaborateur. */
+        invitation: (prName: string, invitationId: string) => `${project(prName)}/invitations/${seg(invitationId)}`,
         like: (prName: string) => `${project(prName)}/like`,
         move: (prName: string) => `${project(prName)}/move`,
         publish: (prName: string) => `${project(prName)}/publish`,

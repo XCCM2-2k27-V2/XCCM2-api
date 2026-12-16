@@ -45,3 +45,5 @@ $string['student_access_help']          = 'Lecteur : les étudiants lisent le co
 $string['student_access_viewer']        = 'Lecteur (lecture et exercices)';
 $string['student_access_commentator']   = 'Commentateur (lecture et commentaires)';
 $string['student_access_editor']        = 'Éditeur (modification du cours)';
+$string['link_account']        = 'Lier mon compte XCCM2';
+$string['link_account_help']   = 'Une fois le compte lié, revenez sur cette page et actualisez-la.';

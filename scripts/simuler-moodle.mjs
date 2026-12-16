@@ -15,6 +15,7 @@
  *   node scripts/simuler-moodle.mjs nouveau.etudiant@xccm.test Nina Owona "Algorithmique 101" prof.dupont@xccm.test commentator
  */
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 function loadEnv(path) {
     const env = {};
@@ -43,8 +44,27 @@ if (!env.PLUGIN_API_SECRET) {
     process.exit(1);
 }
 
-const body = { api_secret: env.PLUGIN_API_SECRET, email, firstname, lastname, source: "moodle" };
-if (projectName) body.project = { name: projectName, owner_email: ownerEmail || email, access };
+// Identité Moodle simulée : un site fictif + un identifiant stable dérivé de l'e-mail
+const externalId = String(createHash("sha256").update(email.toLowerCase()).digest().readUInt32BE(0));
+const body = {
+    api_secret: env.PLUGIN_API_SECRET,
+    email,
+    firstname,
+    lastname,
+    source: "moodle",
+    external_id: externalId,
+    platform: "http://moodle-simule.local",
+};
+// Activité fictive n°1 ; l'enseignant est la personne dont l'e-mail est celui du propriétaire
+if (projectName) {
+    body.project = {
+        name: projectName,
+        activity_id: "1",
+        mode: "collaborative",
+        access,
+        is_teacher: (ownerEmail || email).toLowerCase() === email.toLowerCase(),
+    };
+}
 
 const res = await fetch(`${API}/api/auth/external`, {
     method: "POST",
@@ -54,6 +74,7 @@ const res = await fetch(`${API}/api/auth/external`, {
 const json = await res.json().catch(() => ({}));
 if (!res.ok || !json.success) {
     console.error(`Échec (HTTP ${res.status}) :`, json.message || json);
+    if (json.data?.link_url) console.error("Lien de liaison du compte :", json.data.link_url);
     process.exit(1);
 }
 

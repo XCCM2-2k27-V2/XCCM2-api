@@ -21,7 +21,7 @@ class mod_xccm_mod_form extends moodleform_mod {
             $baseurl   = get_config('mod_xccm', 'base_url');
             $apisecret = get_config('mod_xccm', 'api_secret');
             $this->existingprojects = ($baseurl && $apisecret)
-                ? xccm_list_teacher_projects($baseurl, $apisecret, $USER->email)
+                ? xccm_list_teacher_projects($baseurl, $apisecret, $USER)
                 : [];
         }
         return $this->existingprojects;

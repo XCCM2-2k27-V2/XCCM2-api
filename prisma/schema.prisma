@@ -871,7 +871,8 @@ model LearningActivity {
 }
 
 // ═══════ MODULE 9 : LTI 1.3 ═══════
-// Associe une activité LTI d'une plateforme (Moodle, Canvas…) à un projet XCCM2.
+// Associe une activité d'un LMS (LTI : plateforme + resource_link ; plugin Moodle : site +
+// activité) à un projet XCCM2. Le projet n'est jamais choisi d'après le nom envoyé ensuite.
 // Le premier enseignant qui lance l'activité devient propriétaire du projet.
 model LtiResourceLink {
   id               String   @id @default(auto()) @map("_id") @db.ObjectId
@@ -888,6 +889,22 @@ model LtiResourceLink {
   @@unique([platform_iss, resource_link_id])
   @@index([project_id])
   @@map("lti_resource_links")
+}
+
+// Module 9 : identité d'un utilisateur dans un LMS (LTI : iss + sub ; plugin Moodle :
+// adresse du site + id Moodle). Un compte XCCM2 n'est jamais rattaché par le seul e-mail :
+// un compte avec mot de passe doit être lié explicitement par son titulaire.
+model LmsIdentity {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  issuer     String
+  subject    String
+  user_id    String   @db.ObjectId
+  email      String?
+  created_at DateTime @default(now())
+
+  @@unique([issuer, subject])
+  @@index([user_id])
+  @@map("lms_identities")
 }
 
 model CoursePassage {

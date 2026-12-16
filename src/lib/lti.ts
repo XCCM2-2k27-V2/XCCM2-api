@@ -113,6 +113,7 @@ export async function verifyIdToken(idToken: string, config: LtiConfig): Promise
     const { payload } = await jwtVerify(idToken, platformJwks(config.keysetUrl), {
         issuer: config.issuer,
         audience: config.clientId,
+        algorithms: ["RS256"], // LTI 1.3 impose RS256 : aucun autre algorithme accepté
     });
     return payload;
 }
@@ -146,14 +147,18 @@ export function getToolPublicJwk(): Promise<{ jwk: JWK }> {
 }
 
 /** Page HTML d'erreur lisible dans l'iframe de la plateforme. */
-export function ltiErrorPage(message: string, status = 400): Response {
-    const safe = message.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+export function ltiErrorPage(message: string, status = 400, action?: { label: string; href: string }): Response {
+    const esc = (v: string) => v.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+    const button = action
+        ? `<p style="margin-top:20px"><a href="${esc(action.href)}" target="_blank" rel="noopener" style="display:inline-block;background:#99334C;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-weight:600">${esc(action.label)}</a></p>
+<p style="color:#6b7280;font-size:.85rem">Une fois le compte lié, revenez ici et rouvrez l'activité.</p>`
+        : "";
     return new Response(
         `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>XCCM2 — LTI</title></head>
 <body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;background:#f9fafb">
 <div style="max-width:520px;background:#fff;padding:32px;border-radius:16px;box-shadow:0 10px 30px rgba(0,0,0,.08)">
 <h1 style="color:#99334C;font-size:1.3rem;margin-top:0">Impossible d'ouvrir XCCM2</h1>
-<p style="color:#374151;line-height:1.5">${safe}</p></div></body></html>`,
+<p style="color:#374151;line-height:1.5">${esc(message)}</p>${button}</div></body></html>`,
         { status, headers: { "Content-Type": "text/html; charset=utf-8" } }
     );
 }

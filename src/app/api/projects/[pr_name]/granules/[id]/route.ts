@@ -831,9 +831,10 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     const trashed = await findInTrash(id);
     const project = projects.find((p) => p.pr_id === trashed?.project_id);
     if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
-    // Restaurer modifie le projet : refusé à un invité en lecture seule.
+    // Restaurer modifie le projet : réservé au propriétaire et aux éditeurs
+    // (lecteurs et commentateurs refusés, comme pour PATCH et DELETE).
     if (project.owner_id !== userId
-        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role === "VIEWER")) {
+        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role !== "EDITOR")) {
         return forbiddenResponse(READ_ONLY_MESSAGE);
     }
 

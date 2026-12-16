@@ -101,6 +101,7 @@ function xccm_print_recent_mod_activity($activity, $courseid, $detail, $modnames
  * @return string|false JWT ou false en cas d'échec
  */
 function xccm_get_auth_token($baseurl, $apisecret, $user) {
+    global $CFG;
     $endpoint = rtrim($baseurl, '/') . '/api/auth/external';
 
     $payload = json_encode([
@@ -110,6 +111,7 @@ function xccm_get_auth_token($baseurl, $apisecret, $user) {
         'lastname'    => $user->lastname,
         'source'      => 'moodle',
         'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot, // identité = site Moodle + id utilisateur (pas le seul e-mail)
     ]);
 
     $ch = curl_init($endpoint);
@@ -153,7 +155,7 @@ function xccm_get_auth_token($baseurl, $apisecret, $user) {
  *
  * @return array|false réponse décodée ou false
  */
-function xccm_api_post($baseurl, $path, array $payload) {
+function xccm_api_post($baseurl, $path, array $payload, &$errorbody = null) {
     $endpoint = rtrim($baseurl, '/') . $path;
     $ch = curl_init($endpoint);
     curl_setopt_array($ch, [
@@ -170,6 +172,8 @@ function xccm_api_post($baseurl, $path, array $payload) {
 
     if ($httpcode !== 200 || !$response) {
         debugging("xccm_api_post: HTTP $httpcode vers $endpoint — body: " . substr((string) $response, 0, 200), DEBUG_DEVELOPER);
+        $decoded = $response ? json_decode($response, true) : null;
+        $errorbody = is_array($decoded) ? $decoded : null;
         return false;
     }
     $data = json_decode($response, true);
@@ -178,13 +182,17 @@ function xccm_api_post($baseurl, $path, array $payload) {
 
 /**
  * Module 9 : ouvre l'activité pour un utilisateur.
- * XCCM2 crée l'utilisateur si besoin, crée le projet de l'enseignant propriétaire
- * et donne à l'utilisateur le rôle demandé (éditeur / commentateur / lecteur).
+ * XCCM2 retrouve le compte par l'identité Moodle (site + id utilisateur), et garde lui-même
+ * le lien activité → projet : au premier lancement (par l'enseignant en mode collaboratif,
+ * par chaque étudiant en mode individuel), le projet nommé ici est associé à l'activité ;
+ * ensuite, le nom envoyé n'est plus utilisé pour choisir le projet.
  *
- * @param string $access editor|commentator|viewer
- * @return array{token:string, view:string, project_name:string, role:string}|false
+ * @param string $access editor|commentator|viewer (étudiants, mode collaboratif)
+ * @return array{token:string, view:string, project_name:string, role:string}|array{error:string, link_url:?string}
  */
-function xccm_launch($baseurl, $apisecret, $user, $projectname, $owneremail, $access) {
+function xccm_launch($baseurl, $apisecret, $user, $projectname, $activityid, $mode, $access, $isteacher) {
+    global $CFG;
+    $error = null;
     $data = xccm_api_post($baseurl, '/api/auth/external', [
         'api_secret'  => $apisecret,
         'email'       => $user->email,
@@ -192,14 +200,20 @@ function xccm_launch($baseurl, $apisecret, $user, $projectname, $owneremail, $ac
         'lastname'    => $user->lastname,
         'source'      => 'moodle',
         'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot,
         'project'     => [
             'name'        => $projectname,
-            'owner_email' => $owneremail,
+            'activity_id' => (string) $activityid,
+            'mode'        => $mode === 'individual' ? 'individual' : 'collaborative',
             'access'      => $access,
+            'is_teacher'  => (bool) $isteacher,
         ],
-    ]);
+    ], $error);
     if (!$data || empty($data['data']['token'])) {
-        return false;
+        return [
+            'error'    => is_array($error) && !empty($error['message']) ? (string) $error['message'] : '',
+            'link_url' => is_array($error) && !empty($error['data']['link_url']) ? (string) $error['data']['link_url'] : null,
+        ];
     }
     $project = $data['data']['project'] ?? [];
     return [
@@ -215,10 +229,14 @@ function xccm_launch($baseurl, $apisecret, $user, $projectname, $owneremail, $ac
  *
  * @return string[] noms de projets
  */
-function xccm_list_teacher_projects($baseurl, $apisecret, $email) {
+function xccm_list_teacher_projects($baseurl, $apisecret, $user) {
+    global $CFG;
+    // Projets du compte XCCM2 lié à cette identité Moodle (jamais d'après le seul e-mail)
     $data = xccm_api_post($baseurl, '/api/auth/external/projects', [
-        'api_secret' => $apisecret,
-        'email'      => $email,
+        'api_secret'  => $apisecret,
+        'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot,
+        'source'      => 'moodle',
     ]);
     if (!$data || empty($data['data']['projects']) || !is_array($data['data']['projects'])) {
         return [];

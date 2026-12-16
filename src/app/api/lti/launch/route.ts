@@ -14,10 +14,13 @@ import {
     accessToRole,
     embedViewForRole,
     ensureOwnedProject,
-    findOrCreateLmsUser,
+    LmsAccountError,
+    createLinkRequest,
+    resolveLmsUser,
     grantProjectAccess,
     type LmsProjectRole,
 } from "@/lib/lms-access";
+import { FRONT_PAGES, frontUrl, withQuery } from "@/lib/routes";
 
 /**
  * @openapi
@@ -81,12 +84,30 @@ export async function POST(request: NextRequest) {
             "La plateforme n'a pas transmis l'adresse e-mail. Dans la configuration de l'outil, activez « Partager l'adresse e-mail du lanceur avec l'outil »."
         );
     }
-    const user = await findOrCreateLmsUser({
-        email,
-        firstname: claims.given_name,
-        lastname: claims.family_name,
-        source: "lti",
-    });
+    // Identité liée par iss + sub, jamais par le seul e-mail
+    let user;
+    try {
+        user = await resolveLmsUser({
+            issuer: config.issuer,
+            subject: String(claims.sub ?? ""),
+            email,
+            firstname: claims.given_name,
+            lastname: claims.family_name,
+            source: "lti",
+        });
+    } catch (err) {
+        if (err instanceof LmsAccountError) {
+            if (err.code === "LINK_REQUIRED") {
+                const request = await createLinkRequest({ issuer: config.issuer, subject: String(claims.sub), email });
+                return ltiErrorPage(err.message, 409, {
+                    label: "Lier mon compte XCCM2",
+                    href: withQuery(frontUrl(FRONT_PAGES.lmsLink), `request=${encodeURIComponent(request)}`),
+                });
+            }
+            return ltiErrorPage(err.message, 403);
+        }
+        throw err;
+    }
     const instructor = isInstructor(claims[LTI_CLAIM.roles]);
 
     // ── 3. Projet associé à l'activité ──

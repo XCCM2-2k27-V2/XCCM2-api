@@ -71,7 +71,7 @@ import path from "path";
 import { getProjectForExport, generateDocument } from "@/lib/document-service";
 import { generateImscc } from "@/lib/imscc-generator";
 import { DEFAULT_EXPORT_LAYOUT, type ExportLayout } from "@/types/document.types";
-import { errorResponse, notFoundResponse } from "@/utils/api-response";
+import { errorResponse, forbiddenResponse, notFoundResponse } from "@/utils/api-response";
 import type { DocumentFormat } from "@/types/document.types";
 
 type RouteParams = {
@@ -145,7 +145,22 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         // Module 9 : paquet IMS Common Cartridge pour les LMS (Moodle, Canvas…)
         if (requestedFormat === "imscc") {
-            const imscc = await generateImscc(project.pr_id);
+            // Le paquet contient les bonnes réponses des exercices : réservé au propriétaire
+            // et aux éditeurs (les étudiants ajoutés en lecteur par un LMS en sont exclus).
+            const editable = await prisma.project.findFirst({
+                where: {
+                    pr_name,
+                    OR: [
+                        { owner_id: userId },
+                        { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } },
+                    ],
+                },
+                select: { pr_id: true },
+            });
+            if (!editable) {
+                return forbiddenResponse("L'export pour LMS est réservé au propriétaire du projet et à ses éditeurs.");
+            }
+            const imscc = await generateImscc(editable.pr_id);
             if (!imscc) return notFoundResponse("Impossible de récupérer les données du projet");
             return new NextResponse(new Uint8Array(imscc.buffer), {
                 headers: {

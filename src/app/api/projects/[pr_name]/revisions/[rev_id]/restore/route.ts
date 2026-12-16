@@ -135,7 +135,9 @@ export async function POST(request: NextRequest, context: RouteParams) {
         const backup = await createProjectRevision(
             project,
             userId,
-            `Sauvegarde auto avant restauration (${dateLabel})`.slice(0, 100)
+            `Sauvegarde auto avant restauration (${dateLabel})`.slice(0, 100),
+            // La version restaurée ne doit pas être purgée par cette sauvegarde
+            { protectedIds: [revision.id] }
         );
 
         // ── Étapes 1 à 3 dans une transaction : tout ou rien ──

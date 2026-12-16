@@ -367,6 +367,18 @@ describe("POST /granules/[id] — contrôles", () => {
         expect(trash.removeFromTrash).not.toHaveBeenCalled();
     });
 
+    it("refuse (403) à un invité COMMENTATOR, sans rien recréer", async () => {
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: MY_PROJECT, owner_id: "proprietaire", invitations: [{ guest_id: USER, role: "COMMENTATOR" }] },
+        ]);
+        givenParentParagraph(MY_PROJECT);
+        givenTrash("notion", NOTION_SNAPSHOT);
+        const res = await post();
+        expect(res.status).toBe(403);
+        expect(mockPrisma.notion.create).not.toHaveBeenCalled();
+        expect(trash.removeFromTrash).not.toHaveBeenCalled();
+    });
+
     it("refuse de restaurer sous un parent qui n'est plus dans le projet (404)", async () => {
         givenParentParagraph(FOREIGN_PROJECT); // le paragraphe a changé de projet entre-temps
         givenTrash("notion", NOTION_SNAPSHOT);

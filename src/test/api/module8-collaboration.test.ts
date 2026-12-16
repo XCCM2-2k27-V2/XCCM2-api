@@ -31,6 +31,7 @@ vi.mock("@/services/realtime-service", () => ({
 import { GET as getComments, POST as postComment } from "@/app/api/projects/[pr_name]/comments/route";
 import { PATCH as patchComment, DELETE as deleteComment } from "@/app/api/projects/[pr_name]/comments/[commentId]/route";
 import { applyRetentionPolicy } from "@/lib/project-snapshot";
+import { GET as getRevisions } from "@/app/api/projects/[pr_name]/revisions/route";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const params = (extra: Record<string, string> = {}): any => ({ params: Promise.resolve({ pr_name: "Cours", ...extra }) });
@@ -163,5 +164,27 @@ describe("versions — politique de conservation", () => {
         const cutoff: Date = call.where.created_at.lt;
         const days = (Date.now() - cutoff.getTime()) / 86400000;
         expect(Math.round(days)).toBe(30);
+    });
+
+    it("ne supprime jamais une version protégée (celle qu'on restaure), même la plus ancienne", async () => {
+        mockPrisma.projectRevision.findMany.mockResolvedValue([{ id: "r3" }, { id: "r2" }, { id: "r1" }]);
+        await applyRetentionPolicy({ ...base, max_revisions: 3, revision_retention_days: 30 }, 1, ["r1"]);
+        // Purge par date : la version protégée est exclue
+        const byDate = mockPrisma.projectRevision.deleteMany.mock.calls[0][0];
+        expect(byDate.where.id).toEqual({ notIn: ["r1"] });
+        // Purge par nombre : 3 max − 1 réservée − 1 protégée → on garde r3, on supprime r2, jamais r1
+        expect(mockPrisma.projectRevision.deleteMany).toHaveBeenLastCalledWith({ where: { id: { in: ["r2"] } } });
+    });
+
+    it("lister les versions ne supprime rien et masque seulement les versions expirées", async () => {
+        mockPrisma.project.findMany.mockResolvedValue([
+            { pr_id: "p1", pr_name: "Cours", owner_id: "u1", revision_retention_days: 30, max_revisions: 5, invitations: [{ role: "VIEWER" }] },
+        ]);
+        mockPrisma.projectRevision.findMany.mockResolvedValue([]);
+        const res = await getRevisions(req("/api/projects/Cours/revisions"), params());
+        expect(res.status).toBe(200);
+        expect(mockPrisma.projectRevision.deleteMany).not.toHaveBeenCalled();
+        const where = mockPrisma.projectRevision.findMany.mock.calls[0][0].where;
+        expect(where.created_at.gte).toBeInstanceOf(Date);
     });
 });
