@@ -27,5 +27,14 @@ function xmldb_xccm_upgrade($oldversion) {
         upgrade_mod_savepoint(true, 2026121000, 'xccm');
     }
 
+    if ($oldversion < 2026121600) {
+        // Module 9 : les nouvelles activités sont collaboratives par défaut
+        $table = new xmldb_table('xccm');
+        $field = new xmldb_field('mode', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, 'collaborative', 'project_name');
+        $dbman->change_field_default($table, $field);
+
+        upgrade_mod_savepoint(true, 2026121600, 'xccm');
+    }
+
     return true;
 }

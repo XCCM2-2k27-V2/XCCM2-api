@@ -16,6 +16,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { recordNotionEdit } from "@/lib/granule-history";
+import { indexNotionSafe, indexParagraphSafe } from "@/lib/ai/retrieval";
 import { learningObjectivesSchema } from "@/utils/validation";
 import { realtimeService } from "@/services/realtime-service";
 import { cacheService } from "@/services/cache-service";
@@ -23,8 +24,10 @@ import {
     successResponse,
     errorResponse,
     notFoundResponse,
+    forbiddenResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { sanitizeRichHtml } from "@/utils/sanitize-html";
 import {
     renumberPartsAfterDelete,
     renumberChaptersAfterDelete,
@@ -41,6 +44,7 @@ import {
     isYdocBufferEmpty,
     hasSubstantialHtml,
 } from "@/lib/ydoc-seed";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 import {
     syncNotionLinks,
     getNotionMentions,
@@ -114,7 +118,14 @@ async function getGranuleProjectId(granule: Granule): Promise<string | null> {
 type GranuleAccess =
     | { status: "no-project" }
     | { status: "no-granule" }
+    | { status: "read-only" }
     | { status: "ok"; project: { pr_id: string }; granule: Granule };
+
+/** Message renvoyé à un invité en lecture seule (rôle VIEWER) qui tente une modification. */
+const READ_ONLY_MESSAGE = "Vous avez un accès en lecture seule à ce projet : vous ne pouvez pas le modifier.";
+
+/** Champs HTML d'un granule, assainis avant enregistrement (faille XSS stockée sinon). */
+const HTML_FIELDS = ["part_intro", "chapter_intro", "para_intro", "notion_content"] as const;
 
 /**
  * Contrôle d'accès commun à GET, PATCH et DELETE : le granule doit exister et
@@ -126,22 +137,21 @@ async function resolveGranuleAccess(
     pr_name: string,
     id: string,
     userId: string,
-    options: { write?: boolean } = {}
+    { write = false }: { write?: boolean } = {}
 ): Promise<GranuleAccess> {
-    // Module 8 : modifier ou supprimer est réservé au propriétaire et aux éditeurs
-    // (les commentateurs et lecteurs ne peuvent que consulter).
-    const invitationFilter = options.write
-        ? { guest_id: userId, invitation_state: "Accepted" as const, role: "EDITOR" as const }
-        : { guest_id: userId, invitation_state: "Accepted" as const };
     const projects = await prisma.project.findMany({
         where: {
             pr_name,
             OR: [
                 { owner_id: userId },
-                { invitations: { some: invitationFilter } }
+                { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
             ]
         },
-        select: { pr_id: true },
+        select: {
+            pr_id: true,
+            owner_id: true,
+            invitations: { where: { guest_id: userId, invitation_state: "Accepted" }, select: { role: true } },
+        },
     });
     if (projects.length === 0) return { status: "no-project" };
     if (!OBJECT_ID.test(id)) return { status: "no-granule" };
@@ -151,7 +161,14 @@ async function resolveGranuleAccess(
 
     const granuleProjectId = await getGranuleProjectId(granule);
     const project = projects.find((p) => p.pr_id === granuleProjectId);
-    return project ? { status: "ok", project, granule } : { status: "no-granule" };
+    if (!project) return { status: "no-granule" };
+    // Modification : refusée à un invité en lecture seule (le front le bloque aussi,
+    // mais seul le serveur peut le garantir).
+    // Module 8 : seuls le propriétaire et les éditeurs modifient (lecteurs et commentateurs refusés).
+    if (write && project.owner_id !== userId && project.invitations.every((i) => i.role !== "EDITOR")) {
+        return { status: "read-only" };
+    }
+    return { status: "ok", project: { pr_id: project.pr_id }, granule };
 }
 
 /**
@@ -188,7 +205,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         const access = await resolveGranuleAccess(pr_name, id, userId);
         if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
-        if (access.status === "no-granule" || access.granule.type !== "notion") {
+        if (access.status !== "ok" || access.granule.type !== "notion") {
             return notFoundResponse("Notion non trouvée");
         }
         const { project, granule } = access;
@@ -247,9 +264,15 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         const access = await resolveGranuleAccess(pr_name, id, userId, { write: true });
         if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
         if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+        if (access.status === "read-only") return forbiddenResponse(READ_ONLY_MESSAGE);
         const { project, granule } = access;
 
         const body = await request.json();
+        // Assainissement du HTML avant enregistrement : c'est le chemin d'enregistrement
+        // de l'éditeur, il doit être protégé comme les routes par nom (validation.ts).
+        for (const field of HTML_FIELDS) {
+            if (typeof body[field] === "string") body[field] = sanitizeRichHtml(body[field]);
+        }
 
         // Objectifs d'apprentissage (P6) : liste complète, uniquement sur une partie ou un chapitre
         let objectives: { id: string; label: string }[] | undefined;
@@ -272,7 +295,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         switch (granule.type) {
             case 'part': {
                 const introBefore = granule.data.part_intro;
-                const newIntro = body.part_intro;
+                const newIntro = body.part_intro == null
+                    ? body.part_intro
+                    : sanitizeRichContent(body.part_intro);
                 const partData: Record<string, unknown> = {
                     ...(body.part_title && { part_title: body.part_title }),
                     ...(newIntro !== undefined && { part_intro: newIntro }),
@@ -295,7 +320,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
             case 'chapter': {
                 const introBefore = granule.data.chapter_intro;
-                const newIntro = body.chapter_intro;
+                const newIntro = body.chapter_intro == null
+                    ? body.chapter_intro
+                    : sanitizeRichContent(body.chapter_intro);
                 const chapterData: Record<string, unknown> = {
                     ...(body.chapter_title && { chapter_title: body.chapter_title }),
                     ...(newIntro !== undefined && { chapter_intro: newIntro }),
@@ -318,7 +345,9 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
             case 'paragraph': {
                 const introBefore = granule.data.para_intro;
-                const newIntro = body.para_intro;
+                const newIntro = body.para_intro == null
+                    ? body.para_intro
+                    : sanitizeRichContent(body.para_intro);
                 const paraData: Record<string, unknown> = {
                     ...(body.para_name && { para_name: body.para_name }),
                     ...(newIntro !== undefined && { para_intro: newIntro }),
@@ -335,13 +364,17 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     where: { para_id: id },
                     data: paraData,
                 });
+                // 🔎 Le nom du paragraphe est stocké dans l'index (cité comme source)
+                if (body.para_name) await indexParagraphSafe(id);
                 break;
             }
 
             case 'notion': {
                 // Capturer le contenu AVANT pour l'historique collaboratif
                 const contentBefore = granule.data.notion_content;
-                const newContent    = body.notion_content;
+                const newContent    = body.notion_content !== undefined
+                    ? sanitizeRichContent(body.notion_content)
+                    : undefined;
 
                 const notionUpdate: Record<string, unknown> = {
                     ...(body.notion_name && { notion_name: body.notion_name }),
@@ -362,6 +395,8 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     where: { notion_id: id },
                     data: notionUpdate,
                 });
+                // 🔎 Réindexer (ne fait rien si le contenu et le nom n'ont pas changé)
+                await indexNotionSafe(id);
 
                 if (newContent !== undefined) {
                     // Le contenu est enregistré : un échec ici ne doit pas faire échouer la sauvegarde
@@ -447,6 +482,7 @@ async function deleteGranule(pr_name: string, id: string, userId: string) {
     const access = await resolveGranuleAccess(pr_name, id, userId, { write: true });
     if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
     if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+    if (access.status === "read-only") return forbiddenResponse(READ_ONLY_MESSAGE);
     const { project, granule } = access;
 
     // Avant la suppression : notions qui mentionnent ce qui va disparaître.
@@ -784,7 +820,7 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
         select: {
             pr_id: true,
             owner_id: true,
-            invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true } },
+            invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true, role: true } },
         },
     });
     if (projects.length === 0) return notFoundResponse("Projet non trouvé");
@@ -795,6 +831,11 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     const trashed = await findInTrash(id);
     const project = projects.find((p) => p.pr_id === trashed?.project_id);
     if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
+    // Restaurer modifie le projet : refusé à un invité en lecture seule.
+    if (project.owner_id !== userId
+        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role === "VIEWER")) {
+        return forbiddenResponse(READ_ONLY_MESSAGE);
+    }
 
     const parsed = restoreSchema.safeParse({ type: trashed.type, granule: trashed.granule });
     if (!parsed.success || rootIdOf(parsed.data) !== id) {

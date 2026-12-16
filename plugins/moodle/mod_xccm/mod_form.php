@@ -55,12 +55,13 @@ class mod_xccm_mod_form extends moodleform_mod {
         $mform->addHelpButton('project_name', 'project_name', 'mod_xccm');
         $mform->hideIf('project_name', 'project_choice', 'neq', '__new__');
 
+        // Module 9 : collaboratif par défaut (un projet partagé par l'enseignant et la classe)
         $modes = [
-            'individual'    => get_string('mode_individual', 'mod_xccm'),
             'collaborative' => get_string('mode_collaborative', 'mod_xccm'),
+            'individual'    => get_string('mode_individual', 'mod_xccm'),
         ];
         $mform->addElement('select', 'mode', get_string('mode', 'mod_xccm'), $modes);
-        $mform->setDefault('mode', 'individual');
+        $mform->setDefault('mode', 'collaborative');
 
         // ── Accès des étudiants au projet partagé ──
         $access = [

@@ -7,11 +7,20 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 let client: SupabaseClient | null = null;
 
+/**
+ * Valeurs d'exemple de .env.example (« https://YOUR_PROJECT.supabase.co »,
+ * « your-service-role-key ») : une copie non remplie ne doit pas faire croire que
+ * Supabase est configuré, sinon tous les envois partent vers une adresse fictive
+ * au lieu de MinIO.
+ */
+function isPlaceholder(value: string): boolean {
+    return /your[_-]?project|your-service-role-key|^changeme/i.test(value);
+}
+
 export function isSupabaseConfigured(): boolean {
-    return !!(
-        process.env.SUPABASE_URL &&
-        process.env.SUPABASE_SERVICE_ROLE_KEY
-    );
+    const url = process.env.SUPABASE_URL?.trim();
+    const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    return !!(url && key && !isPlaceholder(url) && !isPlaceholder(key));
 }
 
 export function getSupabase(): SupabaseClient {

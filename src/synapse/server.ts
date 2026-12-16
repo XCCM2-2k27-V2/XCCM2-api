@@ -10,6 +10,10 @@ import {
     hasSubstantialHtml,
 } from '../lib/ydoc-seed.js';
 import { recordNotionEdit } from '../lib/granule-history.js';
+import { indexNotionSafe } from '../lib/ai/retrieval.js';
+import { sanitizeRichContent } from '../lib/sanitize-rich-content.js';
+import { SYNAPSE_RESTORE_PATH, SYNAPSE_RESTORE_SCOPE, type RestoredDocument } from '../lib/synapse-notify.js';
+import type { IncomingMessage } from 'node:http';
 
 /**
  * Synapse Server - Hocuspocus implementation for real-time collaboration
@@ -171,6 +175,49 @@ function takeMainEditor(documentName: string): string | null {
     return [...editors.entries()].sort((a, b) => b[1] - a[1])[0][0];
 }
 
+
+/** Origine des modifications faites par le serveur lors d'une restauration (pas d'auteur). */
+const RESTORE_ORIGIN = 'xccm-restore';
+
+function readJsonBody(request: IncomingMessage, maxBytes = 20 * 1024 * 1024): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > maxBytes) {
+                reject(new Error('Corps trop volumineux'));
+                request.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        request.on('end', () => {
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+            } catch (error) {
+                reject(error);
+            }
+        });
+        request.on('error', reject);
+    });
+}
+
+/**
+ * Module 8 : remplace le contenu d'un document ouvert par la version restaurée.
+ * Les éditeurs connectés reçoivent la mise à jour en direct, et le prochain
+ * enregistrement de Synapse sauvegarde la version restaurée (et non l'ancienne).
+ */
+function replaceDocumentContent(document: Y.Doc, html: string): void {
+    const restored = loadYdocFromGranule(null, html || '<p></p>');
+    document.transact(() => {
+        const fragment = document.getXmlFragment('prosemirror');
+        fragment.delete(0, fragment.length);
+    }, RESTORE_ORIGIN);
+    Y.applyUpdate(document, Y.encodeStateAsUpdate(restored), RESTORE_ORIGIN);
+    restored.destroy();
+}
+
 const server = new Server({
     port: Number(PORT),
     address: '0.0.0.0',
@@ -314,7 +361,8 @@ const server = new Server({
         try {
             const ydocBinary = Buffer.from(Y.encodeStateAsUpdate(document));
             // Miroir HTML : même source que la Mind Map / auto-save REST
-            const html = ydocToHtml(document);
+            const htmlRaw = ydocToHtml(document);
+            const html = htmlRaw != null ? sanitizeRichContent(htmlRaw) : null;
             const ydocEmpty = isYDocEffectivelyEmpty(document);
 
             if (documentName.startsWith('notion-')) {
@@ -347,6 +395,7 @@ const server = new Server({
                         after: html,
                     }).catch((err) => console.error(`[Synapse] Historique non enregistré pour ${documentName}:`, err));
                 }
+                await indexNotionSafe(notionId);
             } else if (documentName.startsWith('part-')) {
                 const partId = documentName.replace('part-', '');
                 if (ydocEmpty) {
@@ -398,6 +447,46 @@ const server = new Server({
             // le serveur de collaboration pour tous les utilisateurs.
             console.error(`[Synapse] Error storing document ${documentName}:`, error);
         }
+    },
+
+    // Module 8 : l'API annonce une restauration de version (POST /internal/restore)
+    async onRequest({ request, response, instance }) {
+        if (request.method !== 'POST' || !request.url?.startsWith(SYNAPSE_RESTORE_PATH)) return;
+        const reply = (status: number, body: Record<string, unknown>) => {
+            response.writeHead(status, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify(body));
+        };
+        try {
+            const secret = process.env.JWT_SECRET;
+            const token = (request.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            if (!secret || !token) {
+                reply(401, { success: false });
+                throw null;
+            }
+            const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+            if (payload.scope !== SYNAPSE_RESTORE_SCOPE) {
+                reply(403, { success: false });
+                throw null;
+            }
+            const body = (await readJsonBody(request)) as { documents?: RestoredDocument[] };
+            let replaced = 0;
+            for (const doc of body.documents ?? []) {
+                const open = instance.documents.get(doc.name);
+                if (!open) continue; // document fermé : il sera rechargé depuis la base
+                replaceDocumentContent(open, sanitizeRichContent(doc.html ?? ''));
+                pendingEditors.delete(doc.name);
+                replaced++;
+            }
+            console.log(`[Synapse] Restauration annoncée : ${replaced} document(s) ouvert(s) mis à jour`);
+            reply(200, { success: true, replaced });
+        } catch (error) {
+            if (error !== null) {
+                console.error('[Synapse] Annonce de restauration refusée :', error);
+                if (!response.headersSent) reply(401, { success: false });
+            }
+        }
+        // Réponse envoyée : empêcher la réponse par défaut de Hocuspocus
+        throw null;
     },
 
     async onConnect() {

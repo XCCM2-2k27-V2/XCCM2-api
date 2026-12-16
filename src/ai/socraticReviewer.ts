@@ -1,5 +1,5 @@
 import { generateText } from 'ai';
-import { mistral } from '@ai-sdk/mistral';
+import { getModel } from '@/lib/ai/provider';
 
 export interface PedagogicalFeedback {
     id: string;
@@ -54,7 +54,7 @@ Format attendu pour chaque objet du tableau :
 
         try {
             const { text: result } = await generateText({
-                model: mistral('mistral-medium-latest'),
+                model: getModel(),
                 system: systemPrompt,
                 prompt: `Texte à analyser : """${text}"""`,
                 temperature: 0.1,
@@ -91,12 +91,12 @@ Réponds UNIQUEMENT avec ce JSON :
 
         try {
             const { text: result } = await generateText({
-                model: mistral('mistral-medium-latest'),
+                model: getModel(),
                 system: systemPrompt,
                 prompt: `Texte : """${text}"""`,
                 temperature: 0.1,
             });
-            
+
             return JSON.parse(this.cleanJson(result));
         } catch (error) {
             console.error("BloomScore Error:", error);

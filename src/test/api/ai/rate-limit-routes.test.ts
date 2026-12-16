@@ -70,10 +70,10 @@ describe.each(routes)("route IA %s", (_name, action, handler) => {
         expect(mocks.streamText).not.toHaveBeenCalled();
     });
 
-    it("renvoie 429 si Redis est indisponible (chaque appel au modèle a un coût)", async () => {
+    it("renvoie 503 si Redis est indisponible : l'appel au modèle est refusé, sans accuser l'utilisateur", async () => {
         mocks.incrWithTtl.mockResolvedValue(null);
         const res = await handler(makeRequest({ "x-user-id": "user-1" }));
-        expect(res.status).toBe(429);
+        expect(res.status).toBe(503);
     });
 
     it("renvoie 401 sans utilisateur identifié", async () => {

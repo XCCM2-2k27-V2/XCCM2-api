@@ -36,6 +36,10 @@ const nextConfig: NextConfig = {
             '@tiptap/react',
             '@tiptap/starter-kit',
         ],
+        // Next.js clone le corps des requêtes dans le middleware et le tronque
+        // à 10 Mo par défaut. Les vidéos P3 peuvent atteindre 100 Mo : sans
+        // cette limite, request.formData() échoue avant la route /api/upload.
+        middlewareClientMaxBodySize: '110mb',
     },
 
     typescript: {

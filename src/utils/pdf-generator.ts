@@ -3,6 +3,7 @@ import chromium from "@sparticuz/chromium";
 import { PassThrough } from "stream";
 import type { ProjectForExport } from "@/types/document.types";
 import { getEmbeddedPoppinsCss } from "@/lib/local-fonts";
+import { prepareHtmlForExport } from "./export-html";
 import { DEFAULT_EXPORT_LAYOUT, MARGIN_CM, PAGE_CM, type ExportLayout } from "@/types/document.types";
 
 /**
@@ -10,7 +11,7 @@ import { DEFAULT_EXPORT_LAYOUT, MARGIN_CM, PAGE_CM, type ExportLayout } from "@/
  * @param project - Les données complètes du projet.
  * @returns Une chaîne de caractères contenant le HTML complet du document.
  */
-function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout = DEFAULT_EXPORT_LAYOUT): string {
+export function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout = DEFAULT_EXPORT_LAYOUT): string {
     const { pr_name, owner, parts, styles } = project;
 
     // Mise en page choisie : marges et hauteur de la page de couverture
@@ -193,6 +194,16 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
                 ${getCssFromStyleConfig(styles?.part?.intro)}
             }
 
+            .chapter-intro,
+            .para-intro {
+                font-size: 13pt;
+                color: #4B5563;
+                line-height: 1.7;
+                margin-bottom: 1.5rem;
+                border-left: 4px solid rgba(153, 51, 76, 0.15);
+                padding-left: 1.25rem;
+            }
+
             .chapter-title {
                 font-size: 24pt;
                 font-weight: 700;
@@ -302,6 +313,58 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
                 padding: 1.5rem;
                 margin: 1.5rem 0;
                 border-radius: 0 8px 8px 0;
+                page-break-inside: avoid;
+            }
+            .note-block--note {
+                background: #fdf2f4;
+                border-left-color: #99334C;
+            }
+            .note-block--definition {
+                background: #eff6ff;
+                border-left-color: #2563eb;
+            }
+            .note-block--exemple {
+                background: #ecfdf5;
+                border-left-color: #059669;
+            }
+            .note-block--attention {
+                background: #fffbeb;
+                border-left-color: #d97706;
+            }
+            .note-block--a-retenir {
+                background: #f5f3ff;
+                border-left-color: #7c3aed;
+            }
+            .note-block--definition .note-header { color: #1d4ed8; }
+            .note-block--exemple .note-header { color: #047857; }
+            .note-block--attention .note-header { color: #b45309; }
+            .note-block--a-retenir .note-header { color: #6d28d9; }
+            /* Variantes appliquées par attribut (contenus générés par l'IA) */
+            .note-block[data-variant="definition"] {
+                background: #eff6ff;
+                border-left-color: #2563eb;
+            }
+            .note-block[data-variant="exemple"] {
+                background: #ecfdf5;
+                border-left-color: #059669;
+            }
+            .note-block[data-variant="attention"] {
+                background: #fffbeb;
+                border-left-color: #d97706;
+            }
+            .note-block[data-variant="a-retenir"] {
+                background: #f5f3ff;
+                border-left-color: #7c3aed;
+            }
+            .note-header {
+                font-weight: bold;
+                color: #99334C;
+                font-size: 0.8rem;
+                text-transform: uppercase;
+                margin-bottom: 0.5rem;
+                display: flex;
+                align-items: center;
+                gap: 0.35rem;
             }
             .note-block-header {
                 font-weight: bold;
@@ -309,6 +372,9 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
                 font-size: 0.8rem;
                 text-transform: uppercase;
                 margin-bottom: 0.5rem;
+            }
+            .note-content p:last-child {
+                margin-bottom: 0;
             }
             .math-block {
                 display: flex;
@@ -323,6 +389,7 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
                 border-radius: 8px;
                 margin: 1.5rem 0;
                 overflow: hidden;
+                page-break-inside: avoid;
             }
             .discovery-hint-header {
                 background: #f8fafc;
@@ -334,6 +401,106 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
             }
             .discovery-hint-content {
                 padding: 1rem;
+            }
+
+            /* Médias et contenus externes (fac-similés statiques) */
+            .media-export,
+            .embed-export {
+                display: flex;
+                gap: 1rem;
+                align-items: flex-start;
+                border: 1px solid #e5e7eb;
+                border-radius: 8px;
+                padding: 1rem;
+                margin: 1.5rem 0;
+                background: #f9fafb;
+                page-break-inside: avoid;
+            }
+            .media-export-icon,
+            .embed-export-thumb--placeholder {
+                width: 64px;
+                height: 64px;
+                flex: 0 0 64px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 1.75rem;
+                border-radius: 8px;
+                background: #99334C;
+                color: #fff;
+            }
+            .media-export-poster,
+            .embed-export-thumb {
+                width: 160px;
+                max-height: 120px;
+                object-fit: cover;
+                border-radius: 8px;
+                flex: 0 0 160px;
+            }
+            .media-export-kind,
+            .embed-export-provider {
+                font-size: 0.75rem;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: #99334C;
+                margin-bottom: 0.25rem;
+            }
+            .media-export-link,
+            .embed-export-link {
+                display: block;
+                color: #1d4ed8;
+                text-decoration: underline;
+                word-break: break-all;
+                margin-bottom: 0.25rem;
+            }
+            .media-export-caption,
+            .embed-export-caption {
+                font-size: 0.85rem;
+                color: #6b7280;
+                font-style: italic;
+            }
+            .prose-content figure {
+                margin: 1.5rem 0;
+                text-align: center;
+            }
+            .prose-content figcaption {
+                font-size: 0.85rem;
+                color: #6b7280;
+                font-style: italic;
+                margin-top: 0.4rem;
+            }
+            .prose-content figure img {
+                margin: 0 auto 0.25rem auto;
+            }
+
+            /* Quiz / runner / diagramme */
+            .quiz-block-export,
+            .code-runner-export,
+            .diagram-export {
+                border: 1px solid #e5e7eb;
+                border-radius: 8px;
+                padding: 1rem;
+                margin: 1.5rem 0;
+                background: #f9fafb;
+                page-break-inside: avoid;
+            }
+            .quiz-block-export .quiz-question {
+                font-weight: 700;
+                color: #111827;
+                margin-bottom: 0.5rem;
+            }
+            .quiz-block-export ul {
+                margin-left: 1.25rem;
+            }
+            .code-runner-export pre,
+            .diagram-export pre {
+                background: #111827;
+                color: #f9fafb;
+                border-radius: 6px;
+                padding: 0.75rem;
+                font-size: 9pt;
+                overflow-x: auto;
             }
         </style>
         <script src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
@@ -428,7 +595,7 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
 
         // Intro de partie
         if (part.part_intro) {
-            bodyContent += `<div class="part-intro">${part.part_intro}</div>`;
+            bodyContent += `<div class="part-intro">${prepareHtmlForExport(part.part_intro)}</div>`;
         }
 
         // Chapitres
@@ -440,16 +607,24 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
                 </h3>
             `;
 
+            if (chapter.chapter_intro) {
+                bodyContent += `<div class="chapter-intro">${prepareHtmlForExport(chapter.chapter_intro)}</div>`;
+            }
+
             // Paragraphes
             chapter.paragraphs?.forEach((para: any) => {
                 bodyContent += `<h4 class="paragraph-title">${para.para_name}</h4>`;
+
+                if (para.para_intro) {
+                    bodyContent += `<div class="para-intro">${prepareHtmlForExport(para.para_intro)}</div>`;
+                }
 
                 // Notions
                 para.notions?.forEach((notion: any) => {
                     if (notion.notion_name) {
                         bodyContent += `<h5 class="notion-header">${notion.notion_name}</h5>`;
                     }
-                    bodyContent += `<div class="prose-content">${notion.notion_content || ''}</div>`;
+                    bodyContent += `<div class="prose-content">${prepareHtmlForExport(notion.notion_content)}</div>`;
                 });
             });
         });
@@ -458,6 +633,54 @@ function generatePrintableHTML(project: ProjectForExport, layout: ExportLayout =
     });
 
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">${css}</head><body>${bodyContent}</body></html>`;
+}
+
+/** Emplacements habituels de Chrome / Chromium quand le Chromium du projet ne peut pas servir. */
+const SYSTEM_BROWSERS: Record<string, string[]> = {
+    darwin: [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ],
+    win32: [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    ],
+    // Linux hors x64 (ARM) : pas de Chromium du projet, navigateur du système.
+    linux: ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"],
+};
+
+/**
+ * Choisit le navigateur qui fabrique le PDF (puppeteer-core n'en fournit aucun) :
+ *  1. PUPPETEER_EXECUTABLE_PATH ou CHROME_PATH s'ils sont définis ;
+ *  2. sous Linux x64 (Vercel, serveur, PC des développeurs) : le Chromium livré avec le
+ *     projet (@sparticuz/chromium), sans rien installer ;
+ *  3. sinon (macOS, Windows) : un Chrome, Chromium ou Edge installé à son emplacement habituel.
+ * Avant, le Chromium du projet n'était utilisé qu'en production : en local, la
+ * publication en PDF échouait faute de navigateur.
+ */
+export async function getBrowserLaunchOptions(): Promise<Record<string, unknown>> {
+    const explicit = (process.env.PUPPETEER_EXECUTABLE_PATH || process.env.CHROME_PATH)?.trim();
+    if (explicit) {
+        return { headless: true, executablePath: explicit, args: ["--no-sandbox", "--disable-setuid-sandbox"] };
+    }
+    if (process.platform === "linux" && process.arch === "x64") {
+        return {
+            args: chromium.args,
+            defaultViewport: chromium.defaultViewport,
+            executablePath: await chromium.executablePath(),
+            headless: true,
+        };
+    }
+    const { existsSync } = await import("fs");
+    const found = (SYSTEM_BROWSERS[process.platform] || []).find((p) => existsSync(p));
+    if (!found) {
+        throw new Error(
+            "Could not find Chrome : installez Google Chrome ou indiquez son chemin dans PUPPETEER_EXECUTABLE_PATH."
+        );
+    }
+    return { headless: true, executablePath: found, args: ["--no-sandbox", "--disable-setuid-sandbox"] };
 }
 
 /**
@@ -474,24 +697,7 @@ export async function generatePDF(project: ProjectForExport, layout: ExportLayou
         try {
             console.log("🚀 Lancement de Puppeteer pour la génération PDF...");
 
-            const isVercel = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
-
-            let launchOptions: any = {
-                headless: true,
-                args: ['--no-sandbox', '--disable-setuid-sandbox'],
-            };
-
-            if (isVercel) {
-                console.log("🛠️ Configuration spécifique Vercel/Production détectée");
-                launchOptions = {
-                    args: chromium.args,
-                    defaultViewport: chromium.defaultViewport,
-                    executablePath: await chromium.executablePath(),
-                    headless: chromium.headless,
-                    ignoreHTTPSErrors: true,
-                };
-            }
-
+            const launchOptions = await getBrowserLaunchOptions();
             browser = await puppeteer.launch(launchOptions);
             const page = await browser.newPage();
 
@@ -513,13 +719,11 @@ export async function generatePDF(project: ProjectForExport, layout: ExportLayou
             console.error("❌ Erreur lors de la génération PDF:", error);
 
             let detailedError = error.message;
-            if (error.message.includes("Could not find Chrome")) {
-                detailedError = "Navigateur non trouvé. ";
-                if (process.env.VERCEL) {
-                    detailedError += "Erreur de configuration sur Vercel (@sparticuz/chromium).";
-                } else {
-                    detailedError += "En local, assurez-vous d'avoir Chrome installé ou configurez PUPPETEER_EXECUTABLE_PATH.";
-                }
+            if (/Could not find Chrome|executablePath|Failed to launch/i.test(error.message)) {
+                detailedError =
+                    "Navigateur introuvable pour fabriquer le PDF. Sous Linux, le Chromium du projet " +
+                    "(@sparticuz/chromium) est utilisé ; ailleurs, installez Google Chrome ou indiquez son " +
+                    "chemin dans PUPPETEER_EXECUTABLE_PATH. Détail : " + error.message;
             }
 
             stream.emit('error', new Error(`Erreur Génération PDF: ${detailedError}`));

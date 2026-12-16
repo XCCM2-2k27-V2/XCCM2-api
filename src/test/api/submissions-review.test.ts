@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 
-const { mockPrisma, mockHf } = vi.hoisted(() => ({
+const { mockPrisma, mockGenerateText, mockLimit } = vi.hoisted(() => ({
+    mockLimit: vi.fn(),
     mockPrisma: {
         classroom: { findUnique: vi.fn() },
         enrollment: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -12,11 +13,12 @@ const { mockPrisma, mockHf } = vi.hoisted(() => ({
         submissionReview: { create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
         notification: { create: vi.fn() },
     },
-    mockHf: { textGeneration: vi.fn() },
+    mockGenerateText: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
-vi.mock("@huggingface/inference", () => ({ HfInference: vi.fn(function () { return mockHf; }) }));
+vi.mock("ai", async (importOriginal) => ({ ...(await importOriginal<typeof import("ai")>()), generateText: mockGenerateText }));
+vi.mock("@/lib/rateLimit", () => ({ enforceAiRateLimit: mockLimit }));
 
 import { GET, POST, PATCH } from "@/app/api/submissions/route";
 
@@ -40,7 +42,8 @@ const classProjects = [{ project: { pr_id: "p", parts: [] } }];
 
 beforeEach(() => {
     vi.clearAllMocks();
-    process.env.HUGGINGFACE_API_KEY = "test";
+    process.env.MISTRAL_API_KEY = "test";
+    mockLimit.mockResolvedValue(null);
     mockPrisma.classroom.findUnique.mockResolvedValue({ id: CLASS, teacher_id: TEACHER, pass_threshold: 60 });
     mockPrisma.enrollment.findUnique.mockResolvedValue({ id: "enr" });
     mockPrisma.enrollment.findMany.mockResolvedValue([{ student_id: STUDENT }]);
@@ -60,7 +63,7 @@ beforeEach(() => {
             : create;
     });
     mockPrisma.notification.create.mockResolvedValue({});
-    mockHf.textGeneration.mockResolvedValue({ generated_text: '{"score": 7, "feedback": "Bonne explication, il manque le glucose."}' });
+    mockGenerateText.mockResolvedValue({ text: '{"score": 7, "feedback": "Bonne explication, il manque le glucose."}' });
 });
 
 describe("POST : proposition de note par l'IA en classe", () => {
@@ -87,7 +90,7 @@ describe("POST : proposition de note par l'IA en classe", () => {
             ...qroa, parameters: { question: "Que produit la photosynthèse ?", evaluationPrompt: "Glucose et oxygène", maxScore: 10 },
         });
         await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: "Du sucre" } }));
-        const prompt = mockHf.textGeneration.mock.calls[0][0].inputs as string;
+        const prompt = mockGenerateText.mock.calls[0][0].prompt as string;
         expect(prompt).toContain("Que produit la photosynthèse ?");
         expect(prompt).toContain("Glucose et oxygène");
     });
@@ -97,12 +100,12 @@ describe("POST : proposition de note par l'IA en classe", () => {
         const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: " yaoundé " } }));
         const body = await json(res);
         expect(body.data.result).toMatchObject({ score: 10, status: "AUTO_GRADED", percent: 100, passed: true, passThreshold: 60 });
-        expect(mockHf.textGeneration).not.toHaveBeenCalled();
+        expect(mockGenerateText).not.toHaveBeenCalled();
     });
 
     it("QRO non exacte en classe : en attente, même si l'IA est indisponible", async () => {
         mockPrisma.exercise.findUnique.mockResolvedValue(qro);
-        mockHf.textGeneration.mockRejectedValue(new Error("hors ligne"));
+        mockGenerateText.mockRejectedValue(new Error("hors ligne"));
         await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, classroom_id: CLASS, answers: { text: "Yaounde, la capitale" } }));
         expect(mockPrisma.submission.create).toHaveBeenCalledWith({ data: expect.objectContaining({ score: null, status: "PENDING_REVIEW" }) });
         expect(mockPrisma.submissionReview.create).toHaveBeenCalledWith({ data: expect.objectContaining({ ai_score: null }) });
@@ -240,5 +243,47 @@ describe("PATCH : validation et révision par l'enseignant", () => {
         }));
         mockPrisma.enrollment.findUnique.mockResolvedValueOnce(null);
         expect((await patch({ submission_id: SUB, score: 5, classroom_id: CLASS })).status).toBe(404);
+    });
+});
+
+describe("POST : limite de débit de la correction par l'IA", () => {
+    const limited = () => new Response(JSON.stringify({ success: false, message: "Trop de demandes" }), { status: 429 });
+
+    it("QROA : refusée (429) sans appeler le modèle ni enregistrer quand la limite est atteinte", async () => {
+        mockLimit.mockResolvedValue(limited());
+        mockPrisma.exercise.findUnique.mockResolvedValue(qroa);
+        const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, answers: { text: "réponse" } }));
+
+        expect(res.status).toBe(429);
+        expect(mockLimit).toHaveBeenCalledWith(STUDENT, "grading");
+        expect(mockGenerateText).not.toHaveBeenCalled();
+        expect(mockPrisma.submission.create).not.toHaveBeenCalled();
+    });
+
+    it("CODE : refusée (429) sans appeler le modèle", async () => {
+        mockLimit.mockResolvedValue(limited());
+        mockPrisma.exercise.findUnique.mockResolvedValue({ id: EX, type: "CODE", title: "Somme", parameters: { language: "python" }, settings: { points: 10 } });
+        const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, answers: { code: "print(1)" } }));
+
+        expect(res.status).toBe(429);
+        expect(mockGenerateText).not.toHaveBeenCalled();
+    });
+
+    it("QRO exacte : aucun appel au modèle, donc aucune limite comptée", async () => {
+        mockPrisma.exercise.findUnique.mockResolvedValue(qro);
+        const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, answers: { text: "Yaoundé" } }));
+
+        expect(res.status).toBe(201);
+        expect(mockLimit).not.toHaveBeenCalled();
+    });
+
+    it("sans clé d'IA configurée : pas de limite, la QROA reste soumise", async () => {
+        delete process.env.MISTRAL_API_KEY;
+        mockLimit.mockResolvedValue(limited());
+        mockPrisma.exercise.findUnique.mockResolvedValue(qroa);
+        const res = await POST(req("POST", "/api/submissions", STUDENT, { exercise_id: EX, answers: { text: "réponse" } }));
+
+        expect(res.status).toBe(201);
+        expect(mockLimit).not.toHaveBeenCalled();
     });
 });

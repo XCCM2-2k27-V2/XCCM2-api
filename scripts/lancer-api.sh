@@ -5,27 +5,33 @@
 #  Ce script, à lancer AVANT celui du front (lancer-web.sh) :
 #    1. vérifie les outils nécessaires (git, Node.js >= 20.9, Docker) et propose
 #       d'installer ceux qui manquent ;
-#    2. récupère le dépôt XCCM2-api s'il n'est pas déjà sur le PC ;
-#    3. démarre la base MongoDB (replica set rs0) et Redis dans Docker ;
+#    2. récupère le dépôt XCCM2-api, ou le met à jour avec la version de GitHub ;
+#    3. démarre la base MongoDB (replica set rs0), Redis et le stockage de fichiers
+#       MinIO dans Docker ;
 #    4. crée le fichier .env avec des clés secrètes générées ;
-#    5. installe les dépendances npm et crée les collections/index (Prisma) ;
+#    5. installe les dépendances npm (à chaque changement de package-lock.json)
+#       crée les collections/index (Prisma) et les buckets MinIO ;
 #    6. crée une classe de démonstration avec des comptes de test ;
 #    7. lance l'API (http://localhost:3001) et le serveur collaboratif (ws://localhost:1234).
 #
 #  Utilisation :   bash lancer-api.sh [options]
 #    --port N              port de l'API (3001 par défaut ; le front l'attend sur 3001)
-#    --branche NOM         branche à utiliser au premier clonage (main par défaut)
-#    --maj                 met à jour le dépôt (git pull) avant de lancer
-#    --reset-demo          recrée la classe de démonstration à son état de départ
+#    --branche NOM         branche à lancer (main par défaut)
+#    --sans-maj            ne met pas à jour le dépôt (par défaut : version de GitHub)
+#    --reset-demo         recrée la classe de démonstration à son état de départ
 #    --sans-demo           ne crée pas la classe de démonstration
 #    --sans-synapse        ne lance pas le serveur d'édition collaborative
 #    --installer-seulement prépare tout mais ne lance pas l'API
-#    --arreter             arrête les conteneurs MongoDB et Redis, puis quitte
+#    --arreter             arrête les conteneurs MongoDB, Redis et MinIO, puis quitte
 #    -y, --oui             répond « oui » à toutes les questions
 #    -h, --aide            affiche cette aide
 #
 #  Variables facultatives : XCCM_API_DIR (dossier du dépôt), XCCM_MONGO_PORT (27017),
-#  XCCM_REDIS_PORT (6379), XCCM_DOCKER_PREFIX (xccm) si ces ports ou noms sont déjà pris.
+#  XCCM_REDIS_PORT (6379), XCCM_MINIO_PORT (9000), XCCM_MINIO_CONSOLE_PORT (9001),
+#  XCCM_DOCKER_PREFIX (xccm) si ces ports ou noms sont déjà pris,
+#  XCCM_DB_NAME (xccm-db) : nom de la base, utilisé à la création du .env.
+#  Console MinIO (fichiers stockés) : http://localhost:9001, identifiants
+#  MINIO_ACCESS_KEY / MINIO_SECRET_KEY du .env.
 #
 #  Linux et macOS. Sous Windows : utiliser WSL 2 (Ubuntu) avec Docker Desktop.
 # =============================================================================
@@ -37,19 +43,20 @@ NODE_INSTALL_MAJOR="22"
 
 API_PORT=3001
 BRANCH="main"
-DO_UPDATE=0; DEMO_MODE="ensure"; WITH_SYNAPSE=1; SETUP_ONLY=0; STOP_ONLY=0; ASSUME_YES=0
+DO_UPDATE=1; DEMO_MODE="ensure"; WITH_SYNAPSE=1; SETUP_ONLY=0; STOP_ONLY=0; ASSUME_YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) API_PORT="${2:?--port attend un numéro}"; shift ;;
     --branche) BRANCH="${2:?--branche attend un nom}"; shift ;;
-    --maj) DO_UPDATE=1 ;;
+    --maj) DO_UPDATE=1 ;;   # ancienne option, la mise à jour est maintenant faite par défaut
+    --sans-maj) DO_UPDATE=0 ;;
     --reset-demo) DEMO_MODE="reset" ;;
     --sans-demo) DEMO_MODE="none" ;;
     --sans-synapse) WITH_SYNAPSE=0 ;;
     --installer-seulement) SETUP_ONLY=1 ;;
     --arreter) STOP_ONLY=1 ;;
     -y|--oui) ASSUME_YES=1 ;;
-    -h|--aide) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--aide) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Option inconnue : $1 (voir --aide)"; exit 1 ;;
   esac
   shift
@@ -58,6 +65,9 @@ done
 CT_PREFIX="${XCCM_DOCKER_PREFIX:-xccm}"
 MONGO_CT="$CT_PREFIX-mongo"; REDIS_CT="$CT_PREFIX-redis"
 MONGO_PORT="${XCCM_MONGO_PORT:-27017}"; REDIS_PORT="${XCCM_REDIS_PORT:-6379}"
+MINIO_CT="$CT_PREFIX-minio"; MINIO_PORT="${XCCM_MINIO_PORT:-9000}"; MINIO_CONSOLE_PORT="${XCCM_MINIO_CONSOLE_PORT:-9001}"
+# MinIO n'est plus publié par ses auteurs sur Docker Hub : image Bitnami archivée, figée.
+MINIO_IMAGE="${XCCM_MINIO_IMAGE:-bitnamilegacy/minio:2025.7.23-debian-12-r5}"
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR="$(dirname "$SCRIPTS_DIR")"
 # Script rangé dans le dépôt lui-même (dossier scripts/) : c'est ce dépôt qu'on lance.
@@ -133,7 +143,7 @@ port_free() { # port_free N -> 0 si libre (teste via Node, portable)
 # --- Arrêt seul --------------------------------------------------------------
 if [ "$STOP_ONLY" = 1 ]; then
   check_docker
-  for c in "$MONGO_CT" "$REDIS_CT"; do ct_running "$c" && dk stop "$c" >/dev/null && ok "$c arrêté" || ok "$c déjà arrêté"; done
+  for c in "$MONGO_CT" "$REDIS_CT" "$MINIO_CT"; do ct_running "$c" && dk stop "$c" >/dev/null && ok "$c arrêté" || ok "$c déjà arrêté"; done
   exit 0
 fi
 
@@ -183,13 +193,41 @@ fi
 [ -f "$API_DIR/prisma/schema.prisma" ] || die "$API_DIR ne ressemble pas au dépôt de l'API."
 cd "$API_DIR"
 ok "Dossier : $API_DIR (branche $(git branch --show-current 2>/dev/null || echo '?'))"
-if [ "$DO_UPDATE" = 1 ]; then
-  if [ -n "$(git status --porcelain)" ]; then warn "Modifications locales présentes : mise à jour ignorée."
-  else git pull --ff-only && ok "Dépôt à jour"; fi
-fi
+# update_repo URL BRANCHE : aligne le dossier sur la version de GitHub, sans jamais
+# écraser un travail local (modifications non commitées, autre branche, commits locaux).
+update_repo() {
+  local url="$1" branch="$2" current
+  current="$(git branch --show-current 2>/dev/null || true)"
+  # package-lock.json modifié seul : c'est npm install qui l'a réécrit, pas un travail local.
+  if [ "$(git status --porcelain --untracked-files=no)" = " M package-lock.json" ]; then
+    git checkout --quiet -- package-lock.json
+  fi
+  if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    warn "Modifications locales présentes : mise à jour ignorée (version locale lancée)."; return
+  fi
+  if [ "$current" != "$branch" ]; then
+    if git show-ref --verify --quiet "refs/heads/$branch" || git ls-remote --exit-code --heads "$url" "$branch" >/dev/null 2>&1; then
+      warn "Le dossier était sur la branche « ${current:-?} » : passage sur « $branch »."
+      git fetch --quiet "$url" "$branch" || { warn "GitHub injoignable : version locale lancée."; return; }
+      if git show-ref --verify --quiet "refs/heads/$branch"; then git switch --quiet "$branch" || { warn "Changement de branche impossible : version locale lancée."; return; }
+      else git switch --quiet -c "$branch" FETCH_HEAD || { warn "Changement de branche impossible : version locale lancée."; return; }; fi
+    else
+      warn "Branche « $branch » introuvable : version locale lancée."; return
+    fi
+  fi
+  local before; before="$(git rev-parse --short HEAD)"
+  if ! git fetch --quiet "$url" "$branch"; then warn "GitHub injoignable : version locale lancée ($before)."; return; fi
+  if git merge --ff-only --quiet FETCH_HEAD 2>/dev/null; then
+    local after; after="$(git rev-parse --short HEAD)"
+    if [ "$before" = "$after" ]; then ok "Déjà à jour avec GitHub ($after)"; else ok "Mis à jour avec GitHub : $before → $after"; fi
+  else
+    warn "Des commits locaux divergent de GitHub : mise à jour ignorée (version locale lancée)."
+  fi
+}
+if [ "$DO_UPDATE" = 1 ]; then update_repo "$REPO_URL" "$BRANCH"; else ok "Mise à jour ignorée (--sans-maj)"; fi
 
 # --- 3. MongoDB et Redis -----------------------------------------------------------
-step "3/7 Base de données (MongoDB) et cache (Redis) dans Docker"
+step "3/7 Base de données (MongoDB), cache (Redis) et stockage de fichiers (MinIO) dans Docker"
 start_ct() { # start_ct nom port_hôte port_conteneur dossier_données variable_port image [args...]
   local name="$1" hport="$2" cport="$3" vol="$4" var="$5" image="$6"; shift 6
   if ct_running "$name"; then ok "$name déjà démarré"; return; fi
@@ -210,6 +248,30 @@ ok "MongoDB prêt (replica set rs0, port $MONGO_PORT)"
 for i in $(seq 1 20); do [ "$(dk exec "$REDIS_CT" redis-cli ping 2>/dev/null)" = "PONG" ] && break; sleep 1; [ "$i" = 20 ] && die "Redis ne répond pas."; done
 ok "Redis prêt (port $REDIS_PORT)"
 
+# MinIO : stockage des documents publiés, des fichiers envoyés depuis l'éditeur et des
+# photos de profil. Ses identifiants sont ceux du .env (MINIO_ACCESS_KEY / MINIO_SECRET_KEY) ;
+# à la première création, ils sont générés puis écrits dans le .env à l'étape suivante.
+env_value() { [ -f .env ] || return 0; sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" .env | head -n1; return 0; }
+MINIO_USER="$(env_value MINIO_ACCESS_KEY)"; MINIO_USER="${MINIO_USER:-xccm-minio}"
+MINIO_PASSWORD="$(env_value MINIO_SECRET_KEY)"; MINIO_PASSWORD="${MINIO_PASSWORD:-$(node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))')}"
+if ct_running "$MINIO_CT"; then ok "$MINIO_CT déjà démarré"
+elif ct_exists "$MINIO_CT"; then dk start "$MINIO_CT" >/dev/null && ok "$MINIO_CT redémarré"
+else
+  port_free "$MINIO_PORT" || die "Le port $MINIO_PORT est déjà utilisé. Libérez-le ou relancez avec XCCM_MINIO_PORT=<autre port>."
+  port_free "$MINIO_CONSOLE_PORT" || die "Le port $MINIO_CONSOLE_PORT est déjà utilisé. Libérez-le ou relancez avec XCCM_MINIO_CONSOLE_PORT=<autre port>."
+  echo "  Création du conteneur $MINIO_CT ($MINIO_IMAGE)…"
+  dk run -d --name "$MINIO_CT" --restart unless-stopped \
+    -p "$MINIO_PORT:9000" -p "$MINIO_CONSOLE_PORT:9001" -v "$MINIO_CT-data:/bitnami/minio/data" \
+    -e MINIO_ROOT_USER="$MINIO_USER" -e MINIO_ROOT_PASSWORD="$MINIO_PASSWORD" "$MINIO_IMAGE" >/dev/null \
+    || die "Impossible de créer le conteneur MinIO (image $MINIO_IMAGE)."
+  ok "$MINIO_CT créé"
+fi
+for i in $(seq 1 60); do
+  node -e "fetch('http://127.0.0.1:$MINIO_PORT/minio/health/live').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" && break
+  sleep 1; [ "$i" = 60 ] && die "MinIO ne répond pas (docker logs $MINIO_CT)."
+done
+ok "MinIO prêt (port $MINIO_PORT, console http://localhost:$MINIO_CONSOLE_PORT)"
+
 # --- 4. Fichier .env ---------------------------------------------------------------
 step "4/7 Configuration (.env)"
 # set_env FICHIER CLE VALEUR : remplace ou ajoute la ligne CLE="VALEUR"
@@ -220,7 +282,7 @@ const re=new RegExp(`^${k}=.*$`,"m");s=re.test(s)?s.replace(re,()=>line):s.repla
 secret() { node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))'; }
 if [ ! -f .env ]; then
   [ -f .env.example ] && cp .env.example .env || : > .env
-  set_env .env DATABASE_URL "mongodb://localhost:$MONGO_PORT/xccm-db?replicaSet=rs0&directConnection=true"
+  set_env .env DATABASE_URL "mongodb://localhost:$MONGO_PORT/${XCCM_DB_NAME:-xccm-db}?replicaSet=rs0&directConnection=true"
   set_env .env REDIS_URL "redis://localhost:$REDIS_PORT"
   set_env .env JWT_SECRET "$(secret)"
   set_env .env NEXTAUTH_SECRET "$(secret)"
@@ -229,15 +291,29 @@ if [ ! -f .env ]; then
   set_env .env NODE_ENV "development"
   set_env .env PORT "$API_PORT"
   set_env .env NEXTAUTH_URL "http://localhost:$API_PORT"
-  # Stockage de fichiers : pas de Supabase en local ; variables MinIO/S3 renseignées
-  # pour satisfaire la vérification de démarrage (les envois de fichiers échoueront
-  # tant qu'aucun serveur compatible S3 n'écoute sur le port 9000).
+  # Stockage de fichiers : le MinIO lancé ci-dessus (pas de Supabase en local).
   set_env .env SUPABASE_URL ""
   set_env .env SUPABASE_SERVICE_ROLE_KEY ""
+  set_env .env MINIO_ENDPOINT "http://127.0.0.1:$MINIO_PORT"
+  set_env .env MINIO_PUBLIC_URL "http://localhost:$MINIO_PORT"
+  set_env .env MINIO_ACCESS_KEY "$MINIO_USER"
+  set_env .env MINIO_SECRET_KEY "$MINIO_PASSWORD"
   ok ".env créé avec des clés secrètes générées"
 else
   ok ".env existant conservé"
 fi
+# Réglages ajoutés depuis (assistant IA) : complétés s'ils manquent, jamais modifiés.
+add_env_if_missing() { grep -q "^$1=" .env || { set_env .env "$1" "$2"; ok "$1 ajouté au .env ($2)"; }; }
+add_env_if_missing AI_PROVIDER "mistral"
+add_env_if_missing AI_RATE_LIMIT "20"
+add_env_if_missing AI_RATE_WINDOW_SEC "600"
+# Stockage MinIO (ajouté depuis) : un .env plus ancien peut ne pas avoir ces variables.
+add_env_if_missing MINIO_ENDPOINT "http://127.0.0.1:$MINIO_PORT"
+add_env_if_missing MINIO_PUBLIC_URL "http://localhost:$MINIO_PORT"
+add_env_if_missing MINIO_BUCKET_DOCUMENTS "xccm-documents"
+add_env_if_missing MINIO_BUCKET_UPLOADS "xccm-uploads"
+grep -q '^MINIO_ACCESS_KEY=..' .env || set_env .env MINIO_ACCESS_KEY "$MINIO_USER"
+grep -q '^MINIO_SECRET_KEY=..' .env || set_env .env MINIO_SECRET_KEY "$MINIO_PASSWORD"
 grep -q '^JWT_SECRET=..' .env || die "JWT_SECRET est vide dans .env : renseignez-le (ou supprimez .env pour le régénérer)."
 grep -q '^DATABASE_URL=..' .env || die "DATABASE_URL est vide dans .env."
 # La suite modifie le schéma et crée des comptes de démonstration au mot de passe public :
@@ -247,15 +323,32 @@ grep -Eq '^DATABASE_URL="?mongodb://([^@/]*@)?(localhost|127\.0\.0\.1)[:/]' .env
 
 # --- 5. Dépendances et schéma ---------------------------------------------------
 step "5/7 Dépendances npm et schéma de la base"
-if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+# Empreinte de package.json + package-lock.json : toute dépendance ajoutée sur GitHub
+# (ex. après une fusion) déclenche une réinstallation, quelle que soit la date des fichiers.
+deps_hash() { cat package.json package-lock.json 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(require("crypto").createHash("sha256").update(d).digest("hex")))'; }
+DEPS_STAMP="node_modules/.xccm-deps"
+if [ ! -d node_modules ] || [ "$(cat "$DEPS_STAMP" 2>/dev/null)" != "$(deps_hash)" ]; then
   echo "  Installation des dépendances (quelques minutes la première fois)…"
-  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error
+  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error || die "Échec de l'installation des dépendances (voir ci-dessus)."
+  deps_hash > "$DEPS_STAMP"
   ok "Dépendances installées"
 else
   ok "Dépendances déjà à jour"
 fi
-npx --no-install prisma generate >/dev/null && ok "Client Prisma généré"
-npx --no-install prisma db push --skip-generate >/dev/null && ok "Collections et index MongoDB synchronisés"
+npx --no-install prisma generate >/dev/null || die "Échec de « prisma generate »."
+ok "Client Prisma généré"
+PUSH_LOG="$(mktemp)"
+if npx --no-install prisma db push --skip-generate >"$PUSH_LOG" 2>&1; then
+  ok "Collections et index MongoDB synchronisés"
+else
+  cat "$PUSH_LOG"; rm -f "$PUSH_LOG"
+  die "Échec de « prisma db push » : le schéma de la base n'a pas pu être mis à jour (voir ci-dessus)."
+fi
+rm -f "$PUSH_LOG"
+npm run --silent minio:init || die "Échec de la préparation de MinIO (voir ci-dessus).
+   Si les clés du .env ne correspondent plus au conteneur : docker rm -f $MINIO_CT, puis relancez
+   (les fichiers déjà stockés restent dans le volume $MINIO_CT-data)."
+ok "Buckets MinIO prêts"
 
 # --- 6. Données de démonstration -------------------------------------------------
 step "6/7 Classe de démonstration"

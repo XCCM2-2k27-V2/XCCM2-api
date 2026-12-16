@@ -112,8 +112,13 @@ export async function POST(request: NextRequest) {
             }
 
             // Save file
-            const { saveProfilePicture } = await import("@/lib/storage");
-            profilePicturePath = await saveProfilePicture(profilePictureFile);
+            const { saveProfilePicture, UnsupportedImageError } = await import("@/lib/storage");
+            try {
+                profilePicturePath = await saveProfilePicture(profilePictureFile);
+            } catch (err) {
+                if (err instanceof UnsupportedImageError) return errorResponse(err.message, undefined, 400);
+                throw err;
+            }
         }
 
         const hashedPassword = await hashPassword(validatedData.password);

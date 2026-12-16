@@ -7,7 +7,20 @@ export interface RateLimitResult {
     allowed: boolean;
     remaining: number;
     resetInSeconds: number;
+    /**
+     * Vrai quand Redis est indisponible : la limite n'a pas pu être vérifiée.
+     * Distingue une panne (allowed: false + unavailable: true, avec failClosed)
+     * d'une limite réellement atteinte (allowed: false + unavailable: false).
+     */
+    unavailable: boolean;
 }
+
+/**
+ * Délai conseillé avant de réessayer quand Redis est indisponible, en secondes.
+ * Correspond à ERROR_COOLDOWN de src/lib/redis.ts (60 s) : le disjoncteur se rouvre
+ * ensuite et Redis est de nouveau interrogé.
+ */
+const UNAVAILABLE_RETRY_SEC = 60;
 
 export interface RateLimitOptions {
     /**
@@ -46,12 +59,13 @@ export async function rateLimit(
     // Redis indisponible (erreur, délai dépassé ou disjoncteur ouvert).
     if (counter === null) {
         return options.failClosed
-            ? { allowed: false, remaining: 0, resetInSeconds: windowSec }
-            : { allowed: true, remaining: Math.max(0, limit - 1), resetInSeconds: windowSec };
+            ? { allowed: false, remaining: 0, resetInSeconds: UNAVAILABLE_RETRY_SEC, unavailable: true }
+            : { allowed: true, remaining: Math.max(0, limit - 1), resetInSeconds: windowSec, unavailable: true };
     }
 
     return {
         allowed: counter.count <= limit,
+        unavailable: false,
         remaining: Math.max(0, limit - counter.count),
         // Temps réellement restant avant la remise à zéro (et non plus la durée
         // totale de la fenêtre) : utile pour indiquer quand réessayer.
@@ -75,13 +89,15 @@ const DEFAULT_AI_WINDOW_SEC = 10 * 60;
  * La limite est comptée par utilisateur et non par adresse IP : les étudiants
  * d'une même salle sortent souvent par la même adresse.
  * Elle bloque si Redis est indisponible (failClosed), car chaque appel au modèle
- * a un coût.
+ * a un coût. L'utilisateur reçoit alors une erreur 503 « Assistant momentanément
+ * indisponible » : ce n'est pas lui qui a dépassé une limite.
  *
  * @param userId    Identifiant de l'utilisateur (en-tête x-user-id posé par le middleware)
  * @param action    Nom de l'action ; chaque action a son propre compteur
  * @param limit     Nombre maximal d'appels (défaut : AI_RATE_LIMIT du .env, sinon 20)
  * @param windowSec Durée de la fenêtre (défaut : AI_RATE_WINDOW_SEC du .env, sinon 600 s)
- * @returns Une réponse 429 prête à renvoyer, ou null si l'action est autorisée
+ * @returns Une réponse prête à renvoyer (429 : limite atteinte ; 503 : vérification
+ * impossible car Redis est en panne), ou null si l'action est autorisée
  */
 export async function enforceAiRateLimit(
     userId: string,
@@ -91,6 +107,17 @@ export async function enforceAiRateLimit(
 ): Promise<NextResponse<ApiErrorResponse> | null> {
     const rl = await rateLimit(`ai:${action}:${userId}`, limit, windowSec, { failClosed: true });
     if (rl.allowed) return null;
+
+    // Panne de Redis : service indisponible (503), pas une limite atteinte (429).
+    if (rl.unavailable) {
+        const response = errorResponse(
+            "Assistant momentanément indisponible. Réessayez dans quelques instants.",
+            undefined,
+            503
+        );
+        response.headers.set("Retry-After", String(rl.resetInSeconds));
+        return response;
+    }
 
     const minutes = Math.max(1, Math.ceil(rl.resetInSeconds / 60));
     const response = errorResponse(
@@ -111,7 +138,7 @@ export async function enforceAiRateLimit(
  *     const blocked = await guardAiRoute(req, "editor");
  *     if (blocked) return blocked;
  *
- * @returns Une réponse 401 ou 429 prête à renvoyer, ou null si l'appel est autorisé
+ * @returns Une réponse 401, 429 ou 503 prête à renvoyer, ou null si l'appel est autorisé
  */
 export async function guardAiRoute(
     request: Request,

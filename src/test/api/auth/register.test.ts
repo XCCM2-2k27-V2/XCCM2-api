@@ -12,7 +12,7 @@ vi.mock("@/lib/rateLimit", () => ({
     rateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 2 }),
     getClientIp: vi.fn().mockReturnValue("127.0.0.1"),
 }));
-vi.mock("@/lib/storage", () => ({ saveProfilePicture: vi.fn() }));
+vi.mock("@/lib/storage", () => ({ saveProfilePicture: vi.fn(), UnsupportedImageError: class extends Error {} }));
 
 import prisma from "@/lib/prisma";
 import { rateLimit } from "@/lib/rateLimit";
@@ -65,13 +65,13 @@ describe("POST /api/auth/register", () => {
     });
 
     it("retourne 429 quand le rate limit est atteint", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 3600 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 3600, unavailable: false });
         const res = await POST(makeRequest(validBody));
         expect(res.status).toBe(429);
     });
 
     it("retourne 422 pour un mot de passe trop court (Zod)", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 2, resetInSeconds: 3600 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 2, resetInSeconds: 3600, unavailable: false });
         vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
         const res = await POST(makeRequest({ ...validBody, password: "short", password_confirmation: "short" }));
         expect(res.status).toBe(422);

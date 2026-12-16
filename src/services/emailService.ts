@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import { type AppLocale, DEFAULT_LOCALE } from "@/lib/locale";
 import { emailMessages } from "@/lib/email-messages";
+import { FRONT_PAGES, frontUrl, withQuery } from "@/lib/routes";
 
 /**
  * Convention SMTP unique (alignée avec src/lib/email.ts et .env.example) :
@@ -46,11 +47,7 @@ export const sendPasswordResetEmail = async (
     locale: AppLocale = DEFAULT_LOCALE
 ) => {
     const m = emailMessages(locale).passwordReset;
-    const frontendUrl =
-        process.env.FRONTEND_URL ||
-        process.env.NEXT_PUBLIC_BASE_URL ||
-        "http://localhost:3000";
-    const resetLink = `${frontendUrl}/reset-password?token=${resetToken}`;
+    const resetLink = withQuery(frontUrl(FRONT_PAGES.resetPassword), `token=${resetToken}`);
 
     const mailOptions = {
         from: getFromAddress(),

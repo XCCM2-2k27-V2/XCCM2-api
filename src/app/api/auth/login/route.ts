@@ -86,6 +86,12 @@ export async function POST(request: NextRequest) {
             return unauthorizedResponse("Email ou mot de passe incorrect");
         }
 
+        // Compte créé par Google ou GitHub : pas de mot de passe à comparer
+        // (bcrypt lèverait une erreur et la connexion répondrait 500).
+        if (!user.password) {
+            return unauthorizedResponse("Email ou mot de passe incorrect");
+        }
+
         // Vérifie le mot de passe
         const isPasswordValid = await verifyPassword(
             validatedData.password,
