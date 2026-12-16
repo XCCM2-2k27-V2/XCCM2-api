@@ -5,18 +5,19 @@
 #  Ce script, à lancer AVANT celui du front (lancer-web.sh) :
 #    1. vérifie les outils nécessaires (git, Node.js >= 20.9, Docker) et propose
 #       d'installer ceux qui manquent ;
-#    2. récupère le dépôt XCCM2-api s'il n'est pas déjà sur le PC ;
+#    2. récupère le dépôt XCCM2-api, ou le met à jour avec la version de GitHub ;
 #    3. démarre la base MongoDB (replica set rs0) et Redis dans Docker ;
 #    4. crée le fichier .env avec des clés secrètes générées ;
-#    5. installe les dépendances npm et crée les collections/index (Prisma) ;
+#    5. installe les dépendances npm (à chaque changement de package-lock.json)
+#       et crée les collections/index (Prisma) ;
 #    6. crée une classe de démonstration avec des comptes de test ;
 #    7. lance l'API (http://localhost:3001) et le serveur collaboratif (ws://localhost:1234).
 #
 #  Utilisation :   bash lancer-api.sh [options]
 #    --port N              port de l'API (3001 par défaut ; le front l'attend sur 3001)
-#    --branche NOM         branche à utiliser au premier clonage (main par défaut)
-#    --maj                 met à jour le dépôt (git pull) avant de lancer
-#    --reset-demo          recrée la classe de démonstration à son état de départ
+#    --branche NOM         branche à lancer (main par défaut)
+#    --sans-maj            ne met pas à jour le dépôt (par défaut : version de GitHub)
+#    --reset-demo         recrée la classe de démonstration à son état de départ
 #    --sans-demo           ne crée pas la classe de démonstration
 #    --sans-synapse        ne lance pas le serveur d'édition collaborative
 #    --installer-seulement prépare tout mais ne lance pas l'API
@@ -25,7 +26,8 @@
 #    -h, --aide            affiche cette aide
 #
 #  Variables facultatives : XCCM_API_DIR (dossier du dépôt), XCCM_MONGO_PORT (27017),
-#  XCCM_REDIS_PORT (6379), XCCM_DOCKER_PREFIX (xccm) si ces ports ou noms sont déjà pris.
+#  XCCM_REDIS_PORT (6379), XCCM_DOCKER_PREFIX (xccm) si ces ports ou noms sont déjà pris,
+#  XCCM_DB_NAME (xccm-db) : nom de la base, utilisé à la création du .env.
 #
 #  Linux et macOS. Sous Windows : utiliser WSL 2 (Ubuntu) avec Docker Desktop.
 # =============================================================================
@@ -37,19 +39,20 @@ NODE_INSTALL_MAJOR="22"
 
 API_PORT=3001
 BRANCH="main"
-DO_UPDATE=0; DEMO_MODE="ensure"; WITH_SYNAPSE=1; SETUP_ONLY=0; STOP_ONLY=0; ASSUME_YES=0
+DO_UPDATE=1; DEMO_MODE="ensure"; WITH_SYNAPSE=1; SETUP_ONLY=0; STOP_ONLY=0; ASSUME_YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) API_PORT="${2:?--port attend un numéro}"; shift ;;
     --branche) BRANCH="${2:?--branche attend un nom}"; shift ;;
-    --maj) DO_UPDATE=1 ;;
+    --maj) DO_UPDATE=1 ;;   # ancienne option, la mise à jour est maintenant faite par défaut
+    --sans-maj) DO_UPDATE=0 ;;
     --reset-demo) DEMO_MODE="reset" ;;
     --sans-demo) DEMO_MODE="none" ;;
     --sans-synapse) WITH_SYNAPSE=0 ;;
     --installer-seulement) SETUP_ONLY=1 ;;
     --arreter) STOP_ONLY=1 ;;
     -y|--oui) ASSUME_YES=1 ;;
-    -h|--aide) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--aide) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Option inconnue : $1 (voir --aide)"; exit 1 ;;
   esac
   shift
@@ -183,10 +186,38 @@ fi
 [ -f "$API_DIR/prisma/schema.prisma" ] || die "$API_DIR ne ressemble pas au dépôt de l'API."
 cd "$API_DIR"
 ok "Dossier : $API_DIR (branche $(git branch --show-current 2>/dev/null || echo '?'))"
-if [ "$DO_UPDATE" = 1 ]; then
-  if [ -n "$(git status --porcelain)" ]; then warn "Modifications locales présentes : mise à jour ignorée."
-  else git pull --ff-only && ok "Dépôt à jour"; fi
-fi
+# update_repo URL BRANCHE : aligne le dossier sur la version de GitHub, sans jamais
+# écraser un travail local (modifications non commitées, autre branche, commits locaux).
+update_repo() {
+  local url="$1" branch="$2" current
+  current="$(git branch --show-current 2>/dev/null || true)"
+  # package-lock.json modifié seul : c'est npm install qui l'a réécrit, pas un travail local.
+  if [ "$(git status --porcelain --untracked-files=no)" = " M package-lock.json" ]; then
+    git checkout --quiet -- package-lock.json
+  fi
+  if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    warn "Modifications locales présentes : mise à jour ignorée (version locale lancée)."; return
+  fi
+  if [ "$current" != "$branch" ]; then
+    if git show-ref --verify --quiet "refs/heads/$branch" || git ls-remote --exit-code --heads "$url" "$branch" >/dev/null 2>&1; then
+      warn "Le dossier était sur la branche « ${current:-?} » : passage sur « $branch »."
+      git fetch --quiet "$url" "$branch" || { warn "GitHub injoignable : version locale lancée."; return; }
+      if git show-ref --verify --quiet "refs/heads/$branch"; then git switch --quiet "$branch" || { warn "Changement de branche impossible : version locale lancée."; return; }
+      else git switch --quiet -c "$branch" FETCH_HEAD || { warn "Changement de branche impossible : version locale lancée."; return; }; fi
+    else
+      warn "Branche « $branch » introuvable : version locale lancée."; return
+    fi
+  fi
+  local before; before="$(git rev-parse --short HEAD)"
+  if ! git fetch --quiet "$url" "$branch"; then warn "GitHub injoignable : version locale lancée ($before)."; return; fi
+  if git merge --ff-only --quiet FETCH_HEAD 2>/dev/null; then
+    local after; after="$(git rev-parse --short HEAD)"
+    if [ "$before" = "$after" ]; then ok "Déjà à jour avec GitHub ($after)"; else ok "Mis à jour avec GitHub : $before → $after"; fi
+  else
+    warn "Des commits locaux divergent de GitHub : mise à jour ignorée (version locale lancée)."
+  fi
+}
+if [ "$DO_UPDATE" = 1 ]; then update_repo "$REPO_URL" "$BRANCH"; else ok "Mise à jour ignorée (--sans-maj)"; fi
 
 # --- 3. MongoDB et Redis -----------------------------------------------------------
 step "3/7 Base de données (MongoDB) et cache (Redis) dans Docker"
@@ -220,7 +251,7 @@ const re=new RegExp(`^${k}=.*$`,"m");s=re.test(s)?s.replace(re,()=>line):s.repla
 secret() { node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))'; }
 if [ ! -f .env ]; then
   [ -f .env.example ] && cp .env.example .env || : > .env
-  set_env .env DATABASE_URL "mongodb://localhost:$MONGO_PORT/xccm-db?replicaSet=rs0&directConnection=true"
+  set_env .env DATABASE_URL "mongodb://localhost:$MONGO_PORT/${XCCM_DB_NAME:-xccm-db}?replicaSet=rs0&directConnection=true"
   set_env .env REDIS_URL "redis://localhost:$REDIS_PORT"
   set_env .env JWT_SECRET "$(secret)"
   set_env .env NEXTAUTH_SECRET "$(secret)"
@@ -238,6 +269,11 @@ if [ ! -f .env ]; then
 else
   ok ".env existant conservé"
 fi
+# Réglages ajoutés depuis (assistant IA) : complétés s'ils manquent, jamais modifiés.
+add_env_if_missing() { grep -q "^$1=" .env || { set_env .env "$1" "$2"; ok "$1 ajouté au .env ($2)"; }; }
+add_env_if_missing AI_PROVIDER "mistral"
+add_env_if_missing AI_RATE_LIMIT "20"
+add_env_if_missing AI_RATE_WINDOW_SEC "600"
 grep -q '^JWT_SECRET=..' .env || die "JWT_SECRET est vide dans .env : renseignez-le (ou supprimez .env pour le régénérer)."
 grep -q '^DATABASE_URL=..' .env || die "DATABASE_URL est vide dans .env."
 # La suite modifie le schéma et crée des comptes de démonstration au mot de passe public :
@@ -247,15 +283,28 @@ grep -Eq '^DATABASE_URL="?mongodb://([^@/]*@)?(localhost|127\.0\.0\.1)[:/]' .env
 
 # --- 5. Dépendances et schéma ---------------------------------------------------
 step "5/7 Dépendances npm et schéma de la base"
-if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+# Empreinte de package.json + package-lock.json : toute dépendance ajoutée sur GitHub
+# (ex. après une fusion) déclenche une réinstallation, quelle que soit la date des fichiers.
+deps_hash() { cat package.json package-lock.json 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(require("crypto").createHash("sha256").update(d).digest("hex")))'; }
+DEPS_STAMP="node_modules/.xccm-deps"
+if [ ! -d node_modules ] || [ "$(cat "$DEPS_STAMP" 2>/dev/null)" != "$(deps_hash)" ]; then
   echo "  Installation des dépendances (quelques minutes la première fois)…"
-  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error
+  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error || die "Échec de l'installation des dépendances (voir ci-dessus)."
+  deps_hash > "$DEPS_STAMP"
   ok "Dépendances installées"
 else
   ok "Dépendances déjà à jour"
 fi
-npx --no-install prisma generate >/dev/null && ok "Client Prisma généré"
-npx --no-install prisma db push --skip-generate >/dev/null && ok "Collections et index MongoDB synchronisés"
+npx --no-install prisma generate >/dev/null || die "Échec de « prisma generate »."
+ok "Client Prisma généré"
+PUSH_LOG="$(mktemp)"
+if npx --no-install prisma db push --skip-generate >"$PUSH_LOG" 2>&1; then
+  ok "Collections et index MongoDB synchronisés"
+else
+  cat "$PUSH_LOG"; rm -f "$PUSH_LOG"
+  die "Échec de « prisma db push » : le schéma de la base n'a pas pu être mis à jour (voir ci-dessus)."
+fi
+rm -f "$PUSH_LOG"
 
 # --- 6. Données de démonstration -------------------------------------------------
 step "6/7 Classe de démonstration"

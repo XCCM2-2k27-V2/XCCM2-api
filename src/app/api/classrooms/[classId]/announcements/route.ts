@@ -74,6 +74,7 @@ import {
     forbiddenResponse,
     notFoundResponse,
 } from "@/utils/api-response";
+import { FRONT_PAGES } from "@/lib/routes";
 
 // ─── GET /api/classrooms/[classId]/announcements ─────────────────────────────
 // Returns all announcements for the class (teachers + enrolled students)
@@ -174,7 +175,7 @@ export async function POST(
             user_id: enrollment.student_id,
             type: "NEW_ANNOUNCEMENT",
             message: `Nouvelle annonce dans la classe "${classroom.name}"`,
-            link: `/classrooms/${classId}`,
+            link: FRONT_PAGES.classroom(classId),
         }));
 
         if (notificationData.length > 0) {

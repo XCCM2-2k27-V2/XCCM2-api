@@ -21,6 +21,7 @@ import {
     projectIdTreeSelect,
     type SubmissionStatusValue,
 } from "@/lib/learning-path";
+import { FRONT_PAGES } from "@/lib/routes";
 
 /**
  * @openapi
@@ -640,7 +641,7 @@ FORMAT JSON STRICT :
                         user_id: classroom.teacher_id,
                         type: "SUBMISSION_TO_REVIEW",
                         message: `Une réponse à « ${exercise.title} » attend votre validation.`,
-                        link: `/classrooms/${classroom.id}/submissions`,
+                        link: FRONT_PAGES.classroomSubmissions(classroom.id),
                     },
                 });
             } catch (e) {
@@ -794,7 +795,7 @@ export async function PATCH(request: NextRequest) {
                     message: isRevision
                         ? `Votre note à « ${submission.exercise.title} » a été révisée : ${score}/${maxPoints}.`
                         : `Votre réponse à « ${submission.exercise.title} » a été corrigée : ${score}/${maxPoints}.`,
-                    link: `/classrooms/${classroom.id}`,
+                    link: FRONT_PAGES.classroom(classroom.id),
                 },
             });
         } catch (e) {
