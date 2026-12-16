@@ -5,7 +5,7 @@
  * lien activité → projet enregistré côté XCCM2 au premier lancement : le nom envoyé par
  * le plugin ne sert jamais à choisir le projet d'une activité déjà initialisée.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
 import { NextRequest } from "next/server";
 
 const { mockPrisma } = vi.hoisted(() => ({
@@ -50,6 +50,7 @@ const teacher = { user_id: "u-prof", email: "prof@ecole.test", firstname: "Paul"
 beforeEach(() => {
     vi.clearAllMocks();
     process.env.PLUGIN_API_SECRET = SECRET;
+    delete process.env.PLUGIN_SITE_SECRETS;
     mockPrisma.lmsIdentity.findUnique.mockResolvedValue({ id: "li1", user_id: "u-prof" });
     mockPrisma.user.findUnique.mockResolvedValue(teacher);
     mockPrisma.invitation.findUnique.mockResolvedValue(null);
@@ -149,4 +150,38 @@ describe("POST /api/auth/external — projet lié à l'activité", () => {
             where: { platform_iss_resource_link_id: { platform_iss: ISSUER, resource_link_id: "12:user:7" } },
         });
     });
+});
+
+describe("POST /api/auth/external — un secret par site Moodle", () => {
+    beforeEach(() => {
+        delete process.env.PLUGIN_API_SECRET;
+        process.env.PLUGIN_SITE_SECRETS = JSON.stringify({
+            "https://moodle.ecole-a.test/": "secret-du-site-a",
+            "https://moodle.ecole-b.test": "secret-du-site-b",
+        });
+    });
+
+    it("déduit le site du secret et ignore l'adresse envoyée par le plugin", async () => {
+        const res = await call({ ...baseBody, api_secret: "secret-du-site-a", platform: "https://moodle.ecole-b.test" });
+        expect(res.status).toBe(200);
+        expect(mockPrisma.lmsIdentity.findUnique).toHaveBeenCalledWith({
+            where: { issuer_subject: { issuer: "moodle-plugin:https://moodle.ecole-a.test", subject: "7" } },
+        });
+    });
+
+    it("refuse un secret qui n'appartient à aucun site (401)", async () => {
+        const res = await call({ ...baseBody, api_secret: SECRET });
+        expect(res.status).toBe(401);
+        expect(mockPrisma.lmsIdentity.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("le secret commun ne sert plus quand des secrets par site sont configurés", async () => {
+        process.env.PLUGIN_API_SECRET = SECRET;
+        expect((await call(baseBody)).status).toBe(401);
+    });
+});
+
+afterAll(() => {
+    delete process.env.PLUGIN_SITE_SECRETS;
+    delete process.env.PLUGIN_API_SECRET;
 });

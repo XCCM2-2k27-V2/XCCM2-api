@@ -154,6 +154,42 @@ describe("POST /api/lti/launch — refus", () => {
         await expectRefused(res);
     });
 
+    /** Envoie un id_token fabriqué à la main avec un state valide pour son nonce. */
+    async function launchRaw(idToken: string, nonce: string) {
+        const body = new URLSearchParams({ id_token: idToken, state: await createLaunchState(nonce) });
+        return POST(new NextRequest("http://localhost:3001/api/lti/launch", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: body.toString(),
+        }));
+    }
+    const claimsFor = (nonce: string) => ({
+        nonce, iss: ISSUER, aud: CLIENT_ID, sub: "moodle-user-42", email: "prof@ecole.test",
+        exp: Math.floor(Date.now() / 1000) + 300,
+        [`${CLAIM}/version`]: "1.3.0",
+        [`${CLAIM}/message_type`]: "LtiResourceLinkRequest",
+        [`${CLAIM}/deployment_id`]: DEPLOYMENT,
+        [`${CLAIM}/roles`]: ["http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor"],
+        [`${CLAIM}/resource_link`]: { id: "rl-1" },
+    });
+
+    it("refuse un id_token HS256 (secret symétrique au lieu de la clé de la plateforme)", async () => {
+        const nonce = `nonce-hs256-${Date.now()}`;
+        // Attaque classique : signer en HMAC avec la clé publique (connue de tous) comme secret
+        const secret = new TextEncoder().encode(JSON.stringify(jwksHolder.keys[0]));
+        const token = await new SignJWT(claimsFor(nonce))
+            .setProtectedHeader({ alg: "HS256", kid: "plateforme" })
+            .sign(secret);
+        await expectRefused(await launchRaw(token, nonce));
+    });
+
+    it("refuse un id_token non signé (alg: none)", async () => {
+        const nonce = `nonce-none-${Date.now()}`;
+        const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+        const token = `${b64({ alg: "none", typ: "JWT", kid: "plateforme" })}.${b64(claimsFor(nonce))}.`;
+        await expectRefused(await launchRaw(token, nonce));
+    });
+
     it("refuse un mauvais émetteur (iss)", async () => {
         const { res } = await launch({ iss: "https://autre-moodle.test" });
         await expectRefused(res);

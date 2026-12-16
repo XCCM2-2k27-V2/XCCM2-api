@@ -7,7 +7,7 @@
  * alors liée à son compte, et les lancements suivants l'ouvrent directement.
  */
 import { NextRequest } from "next/server";
-import { LmsAccountError, linkLmsIdentity, readLinkRequest } from "@/lib/lms-access";
+import { LINK_USED_MESSAGE, LmsAccountError, isLinkRequestUsed, linkLmsIdentity, readLinkRequest } from "@/lib/lms-access";
 import {
     errorResponse,
     forbiddenResponse,
@@ -52,6 +52,7 @@ export async function GET(request: NextRequest) {
     if (!token) return validationErrorResponse({ request: ["Requis"] }, "Demande de liaison manquante");
     try {
         const req = await readLinkRequest(token);
+        if (await isLinkRequestUsed(req.jti)) return errorResponse(LINK_USED_MESSAGE, undefined, 400);
         return successResponse("Demande de liaison", { platform: platformLabel(req.issuer), email: req.email });
     } catch {
         return errorResponse("Cette demande de liaison est invalide ou a expiré. Rouvrez l'activité depuis la plateforme.", undefined, 400);

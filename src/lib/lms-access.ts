@@ -6,7 +6,7 @@
  * de l'activité une invitation acceptée dont le rôle (éditeur / commentateur / lecteur)
  * reflète son rôle dans le cours.
  */
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { SignJWT, jwtVerify } from "jose";
 import prisma from "@/lib/prisma";
 import { generateInvitationToken } from "@/utils/invitation-helpers";
@@ -80,7 +80,9 @@ async function syncNames<T extends { user_id: string; firstname: string; lastnam
  *  - compte administrateur → refusé ;
  *  - compte avec mot de passe, ou déjà lié à un autre LMS → refusé tant que son titulaire
  *    ne l'a pas lié explicitement (voir createLinkRequest / linkLmsIdentity) ;
- *  - ancien compte créé par un LMS, encore sans identité → lié automatiquement.
+ *  - ancien compte créé par un LMS, encore sans identité → lié automatiquement, mais
+ *    seulement s'il a déjà été utilisé depuis la même plateforme (même issuer) ;
+ *  - créations simultanées (double lancement) → la ligne existante est relue (P2002).
  */
 export async function resolveLmsUser(input: LmsIdentityInput) {
     const issuer = (input.issuer || "").trim();
@@ -98,34 +100,96 @@ export async function resolveLmsUser(input: LmsIdentityInput) {
             if (linked.role === "admin") throw new LmsAccountError("ADMIN_ACCOUNT", ADMIN_MESSAGE);
             return syncNames(linked, input);
         }
-        await prisma.lmsIdentity.delete({ where: { id: identity.id } }); // compte supprimé depuis
+        await prisma.lmsIdentity.delete({ where: { id: identity.id } }).catch(() => undefined); // compte supprimé depuis
     }
 
     // Compatibilité : des comptes plus anciens peuvent avoir un email avec majuscules
     const existing = await prisma.user.findFirst({ where: { email: { in: [...new Set([rawEmail, email])] } } });
     if (!existing) {
-        const created = await prisma.user.create({
-            data: {
-                email,
-                firstname: (input.firstname || "").trim() || email.split("@")[0],
-                lastname: (input.lastname || "").trim(),
-                password: null,
-                role: "user",
-                org: input.source,
-            },
-        });
-        await prisma.lmsIdentity.create({ data: { issuer, subject, user_id: created.user_id, email } });
+        let created;
+        try {
+            created = await prisma.user.create({
+                data: {
+                    email,
+                    firstname: (input.firstname || "").trim() || email.split("@")[0],
+                    lastname: (input.lastname || "").trim(),
+                    password: null,
+                    role: "user",
+                    org: input.source,
+                },
+            });
+        } catch (err) {
+            // Double lancement simultané : l'autre requête vient de créer le compte et le lie
+            if (isUniqueViolation(err)) return waitForLinkedUser(issuer, subject);
+            throw err;
+        }
+        await linkIdentity({ issuer, subject, email }, created.user_id);
         return created;
     }
 
     if (existing.role === "admin") throw new LmsAccountError("ADMIN_ACCOUNT", ADMIN_MESSAGE);
     const createdByLms = !existing.password && LMS_ACCOUNT_SOURCES.includes(existing.org ?? "");
-    const otherLinks = createdByLms ? await prisma.lmsIdentity.count({ where: { user_id: existing.user_id } }) : 1;
-    if (!createdByLms || otherLinks > 0) {
-        throw new LmsAccountError("LINK_REQUIRED", LINK_REQUIRED_MESSAGE);
+    if (!createdByLms) throw new LmsAccountError("LINK_REQUIRED", LINK_REQUIRED_MESSAGE);
+
+    // Ancien compte créé par un LMS, sans identité liée : rattaché seulement si ce compte a
+    // déjà été utilisé depuis cette même plateforme (une activité qu'il a ouverte ou rejointe).
+    // Une autre plateforme qui présente le même e-mail ne peut pas s'en emparer.
+    const otherLinks = await prisma.lmsIdentity.count({ where: { user_id: existing.user_id } });
+    if (otherLinks > 0 || !(await usedFromPlatform(existing.user_id, issuer))) {
+        throw new LmsAccountError("LINK_REQUIRED", LEGACY_LINK_MESSAGE);
     }
-    await prisma.lmsIdentity.create({ data: { issuer, subject, user_id: existing.user_id, email } });
+    await linkIdentity({ issuer, subject, email }, existing.user_id);
     return syncNames(existing, input);
+}
+
+export const LEGACY_LINK_MESSAGE =
+    "Un compte XCCM2 existe déjà avec cette adresse e-mail. Pour le lier à cette plateforme, son titulaire doit s'y connecter (s'il n'a pas de mot de passe : « Mot de passe oublié » sur la page de connexion), puis confirmer la liaison.";
+
+/** Erreur Prisma « valeur déjà prise » sur un index unique (P2002). */
+export function isUniqueViolation(err: unknown): boolean {
+    return typeof err === "object" && err !== null && (err as { code?: unknown }).code === "P2002";
+}
+
+/** Le compte a-t-il déjà ouvert ou rejoint une activité de cette plateforme ? */
+async function usedFromPlatform(userId: string, issuer: string): Promise<boolean> {
+    const links = await prisma.ltiResourceLink.findMany({
+        where: { platform_iss: issuer },
+        select: { owner_id: true, project_id: true },
+    });
+    if (links.length === 0) return false;
+    if (links.some((l) => l.owner_id === userId)) return true;
+    const joined = await prisma.invitation.count({
+        where: { guest_id: userId, invitation_state: "Accepted", pr_id: { in: [...new Set(links.map((l) => l.project_id))] } },
+    });
+    return joined > 0;
+}
+
+/** Lie l'identité au compte ; si une requête simultanée l'a déjà fait, relit la ligne existante. */
+async function linkIdentity(identity: { issuer: string; subject: string; email: string }, userId: string) {
+    try {
+        await prisma.lmsIdentity.create({ data: { ...identity, user_id: userId } });
+    } catch (err) {
+        if (!isUniqueViolation(err)) throw err;
+        const current = await prisma.lmsIdentity.findUnique({
+            where: { issuer_subject: { issuer: identity.issuer, subject: identity.subject } },
+        });
+        if (current?.user_id !== userId) {
+            throw new LmsAccountError("LINK_REQUIRED", "Ce compte de la plateforme est déjà lié à un autre compte XCCM2.");
+        }
+    }
+}
+
+/** Après un conflit de création : attend (2 s max) que l'autre requête ait lié l'identité. */
+async function waitForLinkedUser(issuer: string, subject: string) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+        const identity = await prisma.lmsIdentity.findUnique({ where: { issuer_subject: { issuer, subject } } });
+        if (identity) {
+            const user = await prisma.user.findUnique({ where: { user_id: identity.user_id } });
+            if (user) return user;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new LmsAccountError("LINK_REQUIRED", LINK_REQUIRED_MESSAGE);
 }
 
 // ── Liaison explicite d'un compte existant ──────────────────────────────────
@@ -139,23 +203,33 @@ function linkKey(): Uint8Array {
     return new Uint8Array(createHash("sha256").update(`${secret}:${LINK_AUDIENCE}`).digest());
 }
 
-/** Demande de liaison signée (15 min), transmise à la page /lms-link du front. */
+/** Demande de liaison signée (15 min, usage unique), transmise à la page /lms-link du front. */
 export async function createLinkRequest(input: Pick<LmsIdentityInput, "issuer" | "subject" | "email">): Promise<string> {
     return new SignJWT({ iss_lms: input.issuer, sub_lms: String(input.subject), email: input.email.trim().toLowerCase() })
         .setProtectedHeader({ alg: "HS256" })
         .setAudience(LINK_AUDIENCE)
+        .setJti(randomUUID())
         .setIssuedAt()
         .setExpirationTime("15m")
         .sign(linkKey());
 }
 
-export async function readLinkRequest(token: string): Promise<{ issuer: string; subject: string; email: string }> {
+export type LinkRequest = { issuer: string; subject: string; email: string; jti: string };
+
+export async function readLinkRequest(token: string): Promise<LinkRequest> {
     const { payload } = await jwtVerify(token, linkKey(), { audience: LINK_AUDIENCE, algorithms: ["HS256"] });
-    const { iss_lms, sub_lms, email } = payload as Record<string, unknown>;
-    if (typeof iss_lms !== "string" || typeof sub_lms !== "string" || typeof email !== "string") {
+    const { iss_lms, sub_lms, email, jti } = payload as Record<string, unknown>;
+    if (typeof iss_lms !== "string" || typeof sub_lms !== "string" || typeof email !== "string" || typeof jti !== "string") {
         throw new Error("Demande de liaison invalide");
     }
-    return { issuer: iss_lms, subject: sub_lms, email };
+    return { issuer: iss_lms, subject: sub_lms, email, jti };
+}
+
+export const LINK_USED_MESSAGE = "Cette demande de liaison a déjà été utilisée. Rouvrez l'activité depuis la plateforme.";
+
+/** La demande a-t-elle déjà servi ? */
+export async function isLinkRequestUsed(jti: string): Promise<boolean> {
+    return (await prisma.lmsLinkUse.count({ where: { jti } })) > 0;
 }
 
 /**
@@ -179,21 +253,60 @@ export async function linkLmsIdentity(token: string, userId: string) {
     if (existing && existing.user_id !== userId) {
         throw new LmsAccountError("LINK_REQUIRED", "Ce compte de la plateforme est déjà lié à un autre compte XCCM2.");
     }
+    // Usage unique : la demande est consommée avant la liaison (deux envois simultanés → un seul passe)
+    try {
+        await prisma.lmsLinkUse.create({ data: { jti: request.jti, user_id: userId } });
+    } catch (err) {
+        if (isUniqueViolation(err)) throw new LmsAccountError("LINK_REQUIRED", LINK_USED_MESSAGE);
+        throw err;
+    }
     if (!existing) {
-        await prisma.lmsIdentity.create({
-            data: { issuer: request.issuer, subject: request.subject, user_id: userId, email: request.email },
-        });
+        await linkIdentity({ issuer: request.issuer, subject: request.subject, email: request.email }, userId);
     }
     return request;
+}
+
+/**
+ * Enregistre le lien activité → projet ; si un lancement simultané l'a déjà fait,
+ * relit le lien existant (index unique platform_iss + resource_link_id).
+ */
+export async function createResourceLink(data: {
+    platform_iss: string;
+    resource_link_id: string;
+    project_id: string;
+    owner_id: string;
+    deployment_id?: string | null;
+    context_id?: string | null;
+    context_title?: string | null;
+    title?: string | null;
+}) {
+    try {
+        return await prisma.ltiResourceLink.create({ data });
+    } catch (err) {
+        if (!isUniqueViolation(err)) throw err;
+        const existing = await prisma.ltiResourceLink.findUnique({
+            where: { platform_iss_resource_link_id: { platform_iss: data.platform_iss, resource_link_id: data.resource_link_id } },
+        });
+        if (!existing) throw err;
+        return existing;
+    }
 }
 
 /** Retourne (ou crée) le projet `projectName` appartenant à `ownerId`. */
 export async function ensureOwnedProject(projectName: string, ownerId: string) {
     const existing = await prisma.project.findFirst({ where: { pr_name: projectName, owner_id: ownerId } });
     if (existing) return existing;
-    const created = await prisma.project.create({ data: { pr_name: projectName, owner_id: ownerId } });
-    await cacheService.del(projectListCacheKey(ownerId));
-    return created;
+    try {
+        const created = await prisma.project.create({ data: { pr_name: projectName, owner_id: ownerId } });
+        await cacheService.del(projectListCacheKey(ownerId));
+        return created;
+    } catch (err) {
+        // Double lancement simultané : l'autre requête vient de créer le projet
+        if (!isUniqueViolation(err)) throw err;
+        const raced = await prisma.project.findFirst({ where: { pr_name: projectName, owner_id: ownerId } });
+        if (!raced) throw err;
+        return raced;
+    }
 }
 
 /**
@@ -222,17 +335,22 @@ export async function grantProjectAccess(
             }
         }
     } else {
-        await prisma.invitation.create({
-            data: {
-                pr_id: project.pr_id,
-                guest_id: userId,
-                host_id: project.owner_id,
-                role,
-                invitation_state: "Accepted",
-                invitation_token: generateInvitationToken(),
-                response_at: new Date(),
-            },
-        });
+        try {
+            await prisma.invitation.create({
+                data: {
+                    pr_id: project.pr_id,
+                    guest_id: userId,
+                    host_id: project.owner_id,
+                    role,
+                    invitation_state: "Accepted",
+                    invitation_token: generateInvitationToken(),
+                    response_at: new Date(),
+                },
+            });
+        } catch (err) {
+            // Double lancement simultané : l'invitation vient d'être créée avec le même rôle
+            if (!isUniqueViolation(err)) throw err;
+        }
     }
     // Le projet doit apparaître tout de suite dans la liste de l'utilisateur
     await cacheService.del(projectListCacheKey(userId));

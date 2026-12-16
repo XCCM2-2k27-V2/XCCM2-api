@@ -19,7 +19,7 @@ $string['xccm_base_url_desc']   = 'Public URL of the XCCM2 frontend (embed + pro
 $string['xccm_base_url_rewrite_hint'] = 'The frontend must proxy /api/* to the XCCM2 API (Next.js rewrites).';
 $string['nonewmodules']         = 'No XCCM2 activities in this course';
 $string['xccm_api_secret']      = 'API secret';
-$string['xccm_api_secret_desc'] = 'Shared secret between Moodle and XCCM2 (must match PLUGIN_API_SECRET in the XCCM2 .env).';
+$string['xccm_api_secret_desc'] = 'Secret of this Moodle site in XCCM2: its entry in PLUGIN_SITE_SECRETS (recommended, one secret per site) or PLUGIN_API_SECRET in the XCCM2 .env.';
 
 $string['error_no_baseurl']  = 'XCCM2 base URL is not configured. Contact your administrator.';
 $string['error_no_secret']   = 'XCCM2 API secret is not configured. Contact your administrator.';

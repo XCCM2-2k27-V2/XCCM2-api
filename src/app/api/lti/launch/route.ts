@@ -16,6 +16,7 @@ import {
     ensureOwnedProject,
     LmsAccountError,
     createLinkRequest,
+    createResourceLink,
     resolveLmsUser,
     grantProjectAccess,
     type LmsProjectRole,
@@ -130,17 +131,15 @@ export async function POST(request: NextRequest) {
             `Activité LTI ${resourceLink.id}`
         ).slice(0, 100);
         const project = await ensureOwnedProject(projectName, user.user_id);
-        link = await prisma.ltiResourceLink.create({
-            data: {
-                platform_iss: config.issuer,
-                deployment_id: deploymentId ?? null,
-                context_id: context.id ?? null,
-                context_title: context.title ?? null,
-                resource_link_id: resourceLink.id,
-                title: resourceLink.title ?? null,
-                project_id: project.pr_id,
-                owner_id: user.user_id,
-            },
+        link = await createResourceLink({
+            platform_iss: config.issuer,
+            deployment_id: deploymentId ?? null,
+            context_id: context.id ?? null,
+            context_title: context.title ?? null,
+            resource_link_id: resourceLink.id,
+            title: resourceLink.title ?? null,
+            project_id: project.pr_id,
+            owner_id: user.user_id,
         });
     }
 

@@ -5,12 +5,13 @@ import { errorResponse, notFoundResponse, successResponse, unauthorizedResponse,
 import {
     LmsAccountError,
     accessToRole,
+    createResourceLink,
     embedViewForRole,
     ensureOwnedProject,
     grantProjectAccess,
     resolveLmsUser,
 } from "@/lib/lms-access";
-import { isValidPluginSecret, lmsAccountErrorResponse, pluginIssuer } from "@/lib/plugin-auth";
+import { authenticatePlugin, isPluginConfigured, lmsAccountErrorResponse } from "@/lib/plugin-auth";
 
 /**
  * POST /api/auth/external
@@ -18,7 +19,8 @@ import { isValidPluginSecret, lmsAccountErrorResponse, pluginIssuer } from "@/li
  * Permet à un plugin externe (Moodle PHP, Moodle Client Node.js, LTI…)
  * d'obtenir un JWT XCCM2 pour un utilisateur identifié côté plugin.
  *
- * Le plugin s'authentifie lui-même via un secret partagé (PLUGIN_API_SECRET).
+ * Le plugin s'authentifie lui-même par un secret : un secret par site Moodle
+ * (PLUGIN_SITE_SECRETS, le site est déduit du secret) ou un secret commun (PLUGIN_API_SECRET).
  * Si l'utilisateur n'existe pas encore en base, il est créé automatiquement
  * avec un mot de passe null (connexion uniquement via plugin).
  *
@@ -59,16 +61,17 @@ export async function POST(req: NextRequest) {
         }
 
         // ── 2. Vérification du secret partagé (temps constant) ─────────────────
-        if (!process.env.PLUGIN_API_SECRET) {
-            console.error("[/api/auth/external] PLUGIN_API_SECRET non configuré");
+        if (!isPluginConfigured()) {
+            console.error("[/api/auth/external] ni PLUGIN_SITE_SECRETS ni PLUGIN_API_SECRET configuré");
             return serverErrorResponse("Configuration serveur incomplète");
         }
-        if (!isValidPluginSecret(api_secret)) {
+        const plugin = authenticatePlugin(api_secret, platform, source);
+        if (!plugin) {
             return unauthorizedResponse("Secret invalide");
         }
 
         // ── 3. Compte XCCM2 lié à l'identité Moodle (site + id), pas au seul e-mail ──
-        const identity = { issuer: pluginIssuer(platform, source), subject: String(external_id), email: String(email) };
+        const identity = { issuer: plugin.issuer, subject: String(external_id), email: String(email) };
         let user;
         try {
             user = await resolveLmsUser({ ...identity, firstname, lastname, source });
@@ -117,14 +120,12 @@ export async function POST(req: NextRequest) {
                 // (l'enseignant en mode collaboratif, chaque étudiant en mode individuel).
                 const projectName = String(projectRequest.name).trim().slice(0, 100);
                 const owned = await ensureOwnedProject(projectName, user.user_id);
-                link = await prisma.ltiResourceLink.create({
-                    data: {
-                        platform_iss: identity.issuer,
-                        resource_link_id: resourceLinkId,
-                        title: projectName,
-                        project_id: owned.pr_id,
-                        owner_id: user.user_id,
-                    },
+                link = await createResourceLink({
+                    platform_iss: identity.issuer,
+                    resource_link_id: resourceLinkId,
+                    title: projectName,
+                    project_id: owned.pr_id,
+                    owner_id: user.user_id,
                 });
             }
 

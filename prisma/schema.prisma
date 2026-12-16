@@ -886,6 +886,16 @@ model LmsIdentity {
   @@map("lms_identities")
 }
 
+/// Module 9 — demandes de liaison LMS déjà utilisées (une demande ne sert qu'une fois).
+model LmsLinkUse {
+  id      String   @id @default(auto()) @map("_id") @db.ObjectId
+  jti     String   @unique
+  user_id String   @db.ObjectId
+  used_at DateTime @default(now())
+
+  @@map("lms_link_uses")
+}
+
 model CoursePassage {
   passage_id   String   @id @default(auto()) @map("_id") @db.ObjectId
   project_id   String   @db.ObjectId

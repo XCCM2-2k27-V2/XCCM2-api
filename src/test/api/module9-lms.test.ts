@@ -8,7 +8,9 @@ const { mockPrisma } = vi.hoisted(() => ({
     mockPrisma: {
         project: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
         exercise: { findMany: vi.fn() },
-        invitation: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+        invitation: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
+        ltiResourceLink: { findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn() },
+        lmsLinkUse: { create: vi.fn(), count: vi.fn() },
         user: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
         lmsIdentity: { findUnique: vi.fn(), create: vi.fn(), delete: vi.fn(), count: vi.fn() },
     },
@@ -51,7 +53,16 @@ function readZip(buf: Buffer): Record<string, string> {
     return files;
 }
 
-beforeEach(() => vi.clearAllMocks());
+/** Erreur Prisma d'index unique (création simultanée). */
+const uniqueViolation = () => Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    mockPrisma.lmsLinkUse.count.mockResolvedValue(0);
+    mockPrisma.lmsLinkUse.create.mockResolvedValue({});
+    mockPrisma.ltiResourceLink.findMany.mockResolvedValue([]);
+    mockPrisma.invitation.count.mockResolvedValue(0);
+});
 
 describe("ZipWriter", () => {
     it("produit une archive lisible avec noms UTF-8", () => {
@@ -257,13 +268,56 @@ describe("identité LMS (iss + sub, jamais le seul e-mail)", () => {
         expect(mockPrisma.lmsIdentity.create).not.toHaveBeenCalled();
     });
 
-    it("lie automatiquement un ancien compte créé par un LMS et encore sans identité", async () => {
+    it("lie automatiquement un ancien compte LMS sans identité s'il a déjà servi sur la même plateforme", async () => {
         mockPrisma.lmsIdentity.findUnique.mockResolvedValue(null);
-        mockPrisma.user.findFirst.mockResolvedValue(user({ org: "moodle" }));
+        mockPrisma.user.findFirst.mockResolvedValue(user({ org: "lti" }));
         mockPrisma.lmsIdentity.count.mockResolvedValue(0);
+        mockPrisma.ltiResourceLink.findMany.mockResolvedValue([{ owner_id: "u-prof", project_id: "p1" }]);
+        mockPrisma.invitation.count.mockResolvedValue(1); // invité sur un projet d'une activité de cette plateforme
         const found = await resolveLmsUser(MOODLE);
         expect(found.user_id).toBe("u9");
+        expect(mockPrisma.ltiResourceLink.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { platform_iss: MOODLE.issuer } }));
+        expect(mockPrisma.invitation.count).toHaveBeenCalledWith({
+            where: { guest_id: "u9", invitation_state: "Accepted", pr_id: { in: ["p1"] } },
+        });
         expect(mockPrisma.lmsIdentity.create).toHaveBeenCalled();
+    });
+
+    it("lie aussi un ancien compte LMS propriétaire d'une activité de la même plateforme", async () => {
+        mockPrisma.lmsIdentity.findUnique.mockResolvedValue(null);
+        mockPrisma.user.findFirst.mockResolvedValue(user({ org: "lti" }));
+        mockPrisma.lmsIdentity.count.mockResolvedValue(0);
+        mockPrisma.ltiResourceLink.findMany.mockResolvedValue([{ owner_id: "u9", project_id: "p1" }]);
+        expect((await resolveLmsUser(MOODLE)).user_id).toBe("u9");
+    });
+
+    it("refuse qu'une autre plateforme s'empare d'un ancien compte LMS par son e-mail", async () => {
+        mockPrisma.lmsIdentity.findUnique.mockResolvedValue(null);
+        mockPrisma.user.findFirst.mockResolvedValue(user({ org: "lti" }));
+        mockPrisma.lmsIdentity.count.mockResolvedValue(0);
+        // Activités de cette plateforme, mais aucune ouverte ou rejointe par ce compte
+        mockPrisma.ltiResourceLink.findMany.mockResolvedValue([{ owner_id: "u-prof", project_id: "p1" }]);
+        mockPrisma.invitation.count.mockResolvedValue(0);
+        await expectError(resolveLmsUser({ ...MOODLE, issuer: "https://autre-moodle.test" }), "LINK_REQUIRED");
+        expect(mockPrisma.lmsIdentity.create).not.toHaveBeenCalled();
+    });
+
+    it("double lancement simultané d'un nouvel utilisateur : relit le compte créé par l'autre requête", async () => {
+        mockPrisma.lmsIdentity.findUnique
+            .mockResolvedValueOnce(null) // première lecture : pas encore d'identité
+            .mockResolvedValueOnce({ id: "li1", user_id: "u9" }); // après le conflit : liée par l'autre requête
+        mockPrisma.user.findFirst.mockResolvedValue(null);
+        mockPrisma.user.create.mockRejectedValue(uniqueViolation());
+        mockPrisma.user.findUnique.mockResolvedValue(user());
+        expect((await resolveLmsUser(MOODLE)).user_id).toBe("u9");
+    });
+
+    it("identité liée entre-temps au même compte : pas d'erreur 500", async () => {
+        mockPrisma.lmsIdentity.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "li1", user_id: "new" });
+        mockPrisma.user.findFirst.mockResolvedValue(null);
+        mockPrisma.user.create.mockResolvedValue(user({ user_id: "new" }));
+        mockPrisma.lmsIdentity.create.mockRejectedValue(uniqueViolation());
+        expect((await resolveLmsUser(MOODLE)).user_id).toBe("new");
     });
 
     it("refuse une identité incomplète (sans sub)", async () => {
@@ -292,6 +346,29 @@ describe("identité LMS (iss + sub, jamais le seul e-mail)", () => {
         mockPrisma.user.findUnique.mockResolvedValue(user({ password: "hash" }));
         mockPrisma.lmsIdentity.findUnique.mockResolvedValue({ id: "li1", user_id: "quelquun-dautre" });
         await expectError(linkLmsIdentity(token, "u9"), "LINK_REQUIRED");
+    });
+
+    it("une demande de liaison ne sert qu'une fois", async () => {
+        const token = await createLinkRequest(MOODLE);
+        mockPrisma.user.findUnique.mockResolvedValue(user({ password: "hash", org: null }));
+        mockPrisma.lmsIdentity.findUnique.mockResolvedValue(null);
+        mockPrisma.lmsLinkUse.create.mockResolvedValueOnce({}).mockRejectedValueOnce(uniqueViolation());
+        await linkLmsIdentity(token, "u9");
+        await expectError(linkLmsIdentity(token, "u9"), "LINK_REQUIRED");
+        expect(mockPrisma.lmsIdentity.create).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuse une demande de liaison expirée", async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date("2026-01-01T10:00:00Z"));
+            const token = await createLinkRequest(MOODLE);
+            vi.setSystemTime(new Date("2026-01-01T10:16:00Z")); // 16 min plus tard
+            await expect(linkLmsIdentity(token, "u9")).rejects.toThrow(/exp/i);
+            expect(mockPrisma.lmsIdentity.create).not.toHaveBeenCalled();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("refuse une demande de liaison falsifiée", async () => {
@@ -337,6 +414,13 @@ describe("/api/lms/link — liaison explicite", () => {
         const res = await describeLink(new NextRequest(`http://localhost:3001/api/lms/link?request=${encodeURIComponent(token)}`));
         expect(res.status).toBe(200);
         expect((await res.json()).data).toEqual({ platform: "https://moodle.ecole.test", email: "prof@ecole.test" });
+    });
+
+    it("refuse une demande déjà utilisée (400)", async () => {
+        const token = await createLinkRequest(MOODLE);
+        mockPrisma.lmsLinkUse.count.mockResolvedValue(1);
+        const res = await describeLink(new NextRequest(`http://localhost:3001/api/lms/link?request=${encodeURIComponent(token)}`));
+        expect(res.status).toBe(400);
     });
 
     it("refuse une demande falsifiée (400)", async () => {

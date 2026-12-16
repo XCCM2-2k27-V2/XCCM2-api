@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { successResponse, unauthorizedResponse, validationErrorResponse, serverErrorResponse } from "@/utils/api-response";
-import { isValidPluginSecret, pluginIssuer } from "@/lib/plugin-auth";
+import { authenticatePlugin, isPluginConfigured } from "@/lib/plugin-auth";
 
 /**
  * @openapi
@@ -12,7 +12,7 @@ import { isValidPluginSecret, pluginIssuer } from "@/lib/plugin-auth";
  *     summary: Lister les projets d'un enseignant pour un plugin LMS (module 9)
  *     description: |
  *       Utilisé par le formulaire d'activité Moodle pour proposer la liste des projets
- *       existants de l'enseignant. Authentifié par le secret partagé PLUGIN_API_SECRET.
+ *       existants de l'enseignant. Authentifié par le secret du site (PLUGIN_SITE_SECRETS ou PLUGIN_API_SECRET).
  *       Seule une identité Moodle (site + id) déjà liée à un compte XCCM2 obtient une liste.
  *     requestBody:
  *       required: true
@@ -48,13 +48,14 @@ export async function POST(req: NextRequest) {
             );
         }
 
-        if (!process.env.PLUGIN_API_SECRET) return serverErrorResponse("Configuration serveur incomplète");
-        if (!isValidPluginSecret(api_secret)) return unauthorizedResponse("Secret invalide");
+        if (!isPluginConfigured()) return serverErrorResponse("Configuration serveur incomplète");
+        const plugin = authenticatePlugin(api_secret, platform, source);
+        if (!plugin) return unauthorizedResponse("Secret invalide");
 
         // Seule une identité Moodle déjà liée à un compte XCCM2 voit ses projets
         // (jamais d'après le seul e-mail, qui ne prouve rien).
         const identity = await prisma.lmsIdentity.findUnique({
-            where: { issuer_subject: { issuer: pluginIssuer(platform, source), subject: String(external_id) } },
+            where: { issuer_subject: { issuer: plugin.issuer, subject: String(external_id) } },
         });
         if (!identity) return successResponse("Aucun projet", { projects: [] });
 

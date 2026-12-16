@@ -400,14 +400,19 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
 
                     // Historique (Module 8) : avant → après, attribué à l'auteur ; les sauvegardes
                     // rapprochées d'un même auteur sont regroupées (voir lib/granule-history).
-                    recordNotionEdit(prisma, {
-                        notionId: id,
-                        authorId: userId,
-                        before: contentBefore ?? '',
-                        after: newContent,
-                    }).catch((err: unknown) => {
+                    // Attendue avant la réponse : sur une plateforme serverless (Vercel), la
+                    // fonction s'arrête à la réponse et une écriture non attendue peut se perdre.
+                    // Un échec de l'historique ne doit pas faire échouer l'enregistrement du contenu.
+                    try {
+                        await recordNotionEdit(prisma, {
+                            notionId: id,
+                            authorId: userId,
+                            before: contentBefore ?? '',
+                            after: newContent,
+                        });
+                    } catch (err: unknown) {
                         console.error("[granule/PATCH] Révision non enregistrée :", err);
-                    });
+                    }
                 }
                 break;
             }
