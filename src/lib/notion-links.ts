@@ -8,11 +8,8 @@
  * Les lectures (mentions d'une notion, mentions rompues par une suppression, arêtes
  * du graphe) sont calculées sur ce HTML : il est écrit par plusieurs chemins
  * (enregistrement, création, import, restauration de version, Synapse…) et un
- * index tenu à jour à côté finissait en retard sur lui. Une mention dont la cible
+ * index tenu à jour à côté finirait en retard sur lui. Une mention dont la cible
  * n'existe plus dans le projet est une mention rompue.
- *
- * La collection NotionLink (syncNotionLinks) n'est plus lue : elle reste alimentée
- * en attendant la décision de l'équipe de la garder ou de la retirer du schéma.
  *
  * Sécurité : les noms des notions ne sont résolus qu'à l'intérieur du projet
  * demandé, pour qu'une mention forgée vers un autre projet ne révèle rien.
@@ -49,7 +46,6 @@ export interface ProjectLink {
 const ANCHOR_OPENING_TAG = /<a\b[^>]*>/gi;
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 const MENTION_TYPE = "notion-mention";
-const PRISMA_UNIQUE_VIOLATION = "P2002";
 
 function readAttribute(tag: string, name: string): string | null {
     const match = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
@@ -69,36 +65,6 @@ export function extractMentionedNotionIds(html: string | null | undefined): stri
         if (id && OBJECT_ID.test(id)) ids.add(id.toLowerCase());
     }
     return [...ids];
-}
-
-/**
- * Aligne les liens sortants d'une notion sur les mentions de son HTML.
- * Une notion qui se mentionne elle-même est ignorée.
- */
-export async function syncNotionLinks(sourceId: string, projectId: string, html: string | null | undefined): Promise<void> {
-    const wanted = new Set(extractMentionedNotionIds(html).filter((id) => id !== sourceId));
-    const existing = await prisma.notionLink.findMany({
-        where: { source_id: sourceId },
-        select: { link_id: true, target_id: true },
-    });
-
-    const existingTargets = new Set(existing.map((link) => link.target_id));
-    const obsoleteLinkIds = existing.filter((link) => !wanted.has(link.target_id)).map((link) => link.link_id);
-    const newTargets = [...wanted].filter((id) => !existingTargets.has(id));
-
-    if (obsoleteLinkIds.length > 0) {
-        await prisma.notionLink.deleteMany({ where: { link_id: { in: obsoleteLinkIds } } });
-    }
-    if (newTargets.length > 0) {
-        try {
-            await prisma.notionLink.createMany({
-                data: newTargets.map((target_id) => ({ source_id: sourceId, target_id, project_id: projectId })),
-            });
-        } catch (error) {
-            // Deux enregistrements simultanés peuvent créer le même lien : il existe déjà, c'est le résultat voulu.
-            if ((error as { code?: string })?.code !== PRISMA_UNIQUE_VIOLATION) throw error;
-        }
-    }
 }
 
 interface NotionWithContent {
