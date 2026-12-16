@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as Y from 'yjs';
 import {
     htmlToYdocBuffer,
+    writeHtml,
     ydocToHtml,
     htmlToTiptapJSON,
     loadYdocFromGranule,
@@ -151,6 +152,41 @@ describe('ydoc-seed — même contenu que l’éditeur', () => {
     });
 });
 
+describe('ydoc-seed — restauration d’une version dans un document ouvert', () => {
+    const START = '<p>Texte présent à l’ouverture</p>';
+    const read = (doc: Y.Doc) => ydocToHtml(doc)!.replace(/<\/p>/g, '|').replace(/<[^>]+>/g, '');
+
+    /** Document du serveur, un éditeur connecté, et une modification de l'auteur. */
+    function openDocument() {
+        const server = decode(Buffer.from(Y.encodeStateAsUpdate(loadYdocFromGranule(null, START))));
+        const editor = decode(Buffer.from(Y.encodeStateAsUpdate(server)));
+        server.on('update', (update: Uint8Array) => Y.applyUpdate(editor, update));
+        editor.on('update', (update: Uint8Array) => Y.applyUpdate(server, update));
+        (editor.getXmlFragment(YDOC_FIELD).get(0) as Y.XmlElement).insert(0, [new Y.XmlText('Ajout. ')]);
+        expect(read(server)).toBe('Ajout. Texte présent à l’ouverture|');
+        return { server, editor };
+    }
+
+    it.each([
+        ['une autre version', '<p>Version</p><p>restaurée</p>', 'Version|restaurée|'],
+        ['la version présente à l’ouverture', START, 'Texte présent à l’ouverture|'],
+        ['une version vide', '', '|'],
+    ])('%s remplace exactement le texte, chez l’éditeur aussi', (_name, html, expected) => {
+        const { server, editor } = openDocument();
+        writeHtml(server, html);
+        expect(read(server)).toBe(expected);
+        expect(read(editor)).toBe(expected);
+    });
+
+    it('arrive en une seule mise à jour, avec l’origine donnée', () => {
+        const { server } = openDocument();
+        const origins: unknown[] = [];
+        server.on('update', (_update: Uint8Array, origin: unknown) => origins.push(origin));
+        writeHtml(server, '<p>Un</p><p>Deux</p>', 'restauration');
+        expect(origins).toEqual(['restauration']);
+    });
+});
+
 describe('ydoc-seed — réparation des documents abîmés (ancien champ « prosemirror »)', () => {
     /** Document tel que l'ancien serveur le laissait : son champ, puis le texte de l'éditeur. */
     function damaged(legacyHtml: string, ...editorCopies: string[]): Uint8Array {
@@ -179,6 +215,50 @@ describe('ydoc-seed — réparation des documents abîmés (ancien champ « pros
         const copy = '<p>Un</p><p>Deux</p>';
         expect(textOf(loadYdocFromGranule(damaged(copy, copy, copy, copy), copy))).toBe('Un|Deux|');
         expect(textOf(loadYdocFromGranule(damaged(copy, '<p>Un</p><p>Deux</p><p>Un</p>'), copy))).toBe('Un|Deux|Un|');
+    });
+
+    it.each([
+        ['deux paragraphes identiques', '<p>Bis</p><p>Bis</p>', 'Bis|Bis|'],
+        ['deux paragraphes vides', '<p></p><p></p>', '||'],
+    ])('garde %s : seules les copies du bug sont retirées', (_name, html, expected) => {
+        expect(textOf(loadYdocFromGranule(damaged(html, html), html))).toBe(expected);
+        expect(textOf(loadYdocFromGranule(damaged(html, html, html, html), html))).toBe(expected);
+    });
+
+    it('garde les répétitions que l’ancien champ ne contient pas', () => {
+        const repeated = '<p>Bis</p><p>Bis</p>';
+        expect(textOf(loadYdocFromGranule(damaged('<p>Ancien</p>', '<p>Ancien</p>'), repeated))).toBe('Bis|Bis|');
+        expect(textOf(loadYdocFromGranule(damaged('<p>Ancien</p>', repeated), '<p>Ancien</p>'))).toBe('Bis|Bis|');
+        const image = (name: string) => `<img src="https://exemple.org/${name}.png">`;
+        const doc = loadYdocFromGranule(damaged(image('a'), image('a') + image('b')), image('a'));
+        expect(ydocToHtml(doc)).toContain('b.png');
+    });
+
+    // L'ancien schéma enregistrait une mention comme un lien, que le schéma actuel ne sait plus lire.
+    describe('ancien champ contenant une mention', () => {
+        const storedHtml = `<p>Voir <a href="#${TARGET}" class="notion-mention-link">Pile</a>, puis la suite.</p>`;
+        const editorHtml = `<p>Voir ${MENTION}, puis la suite.</p>`;
+        function damagedWithLink(...editorCopies: string[]): Uint8Array {
+            const doc = decode(Buffer.from(damaged('<p></p>', ...editorCopies)));
+            const text = new Y.XmlText();
+            const paragraph = doc.getXmlFragment('prosemirror').get(0) as Y.XmlElement;
+            paragraph.delete(0, paragraph.length);
+            paragraph.insert(0, [text]);
+            text.applyDelta([{ insert: 'Voir ' }, { insert: 'Pile', attributes: { link: { href: `#${TARGET}` } } }, { insert: ', puis la suite.' }]);
+            return Y.encodeStateAsUpdate(doc);
+        }
+
+        it('garde le texte récent de l’auteur et sa mention', () => {
+            const doc = loadYdocFromGranule(damagedWithLink(`${editorHtml}<p>Ajout récent</p>`), storedHtml);
+            expect(textOf(doc)).toBe('Voir Pile, puis la suite.|Ajout récent|');
+            expect(ydocToHtml(doc)).toContain(`data-reference-id="${TARGET}"`);
+        });
+
+        it('retire les copies sans perdre la mention', () => {
+            const doc = loadYdocFromGranule(damagedWithLink(editorHtml, editorHtml), storedHtml);
+            expect(textOf(doc)).toBe('Voir Pile, puis la suite.|');
+            expect(ydocToHtml(doc)).toContain(`data-reference-id="${TARGET}"`);
+        });
     });
 
     it('remplit l’éditeur depuis le HTML, même court, si seul l’ancien champ existe', () => {

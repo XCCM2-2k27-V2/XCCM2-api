@@ -8,6 +8,7 @@ import {
     ydocToHtml,
     isYDocEffectivelyEmpty,
     hasSubstantialHtml,
+    writeHtml,
 } from '../lib/ydoc-seed.js';
 import { recordNotionEdit } from '../lib/granule-history.js';
 import { indexNotionSafe } from '../lib/ai/retrieval.js';
@@ -201,21 +202,6 @@ function readJsonBody(request: IncomingMessage, maxBytes = 20 * 1024 * 1024): Pr
         });
         request.on('error', reject);
     });
-}
-
-/**
- * Module 8 : remplace le contenu d'un document ouvert par la version restaurée.
- * Les éditeurs connectés reçoivent la mise à jour en direct, et le prochain
- * enregistrement de Synapse sauvegarde la version restaurée (et non l'ancienne).
- */
-function replaceDocumentContent(document: Y.Doc, html: string): void {
-    const restored = loadYdocFromGranule(null, html || '<p></p>');
-    document.transact(() => {
-        const fragment = document.getXmlFragment('prosemirror');
-        fragment.delete(0, fragment.length);
-    }, RESTORE_ORIGIN);
-    Y.applyUpdate(document, Y.encodeStateAsUpdate(restored), RESTORE_ORIGIN);
-    restored.destroy();
 }
 
 const server = new Server({
@@ -476,7 +462,9 @@ const server = new Server({
                 for (const doc of body.documents ?? []) {
                     const open = instance.documents.get(doc.name);
                     if (!open) continue; // document fermé : il sera rechargé depuis la base
-                    replaceDocumentContent(open, sanitizeRichContent(doc.html ?? ''));
+                    // Les éditeurs connectés reçoivent la version restaurée en direct, et le
+                    // prochain enregistrement la sauvegarde (et non l'ancienne).
+                    writeHtml(open, sanitizeRichContent(doc.html ?? ''), RESTORE_ORIGIN);
                     pendingEditors.delete(doc.name);
                     replaced++;
                 }

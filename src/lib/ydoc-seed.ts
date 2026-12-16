@@ -95,9 +95,9 @@ function textOf(html: string | null | undefined): string {
 }
 
 /** HTML extrait d'un Y.Doc (avec le schéma serveur complet). */
-export function ydocToHtml(doc: Y.Doc, field = YDOC_FIELD): string | null {
+export function ydocToHtml(doc: Y.Doc): string | null {
   try {
-    const json = TiptapTransformer.fromYdoc(doc, field);
+    const json = TiptapTransformer.fromYdoc(doc, YDOC_FIELD);
     return tiptapJSONToHtml(json);
   } catch (error) {
     console.warn('[ydoc-seed] ydocToHtml failed:', error);
@@ -112,12 +112,17 @@ export function isYDocEffectivelyEmpty(doc: Y.Doc): boolean {
   return isEmptyEditorHtml(html);
 }
 
-/** Remplace le contenu d'un Y.Doc par ce HTML, sans recréer le document. */
-function writeHtml(doc: Y.Doc, html: string): void {
+/**
+ * Remplace le contenu d'un Y.Doc par ce HTML, sur place. Ne pas vider le champ puis
+ * appliquer un document créé à part : s'il a déjà servi à remplir celui-ci (même auteur,
+ * voir seedClientId), Yjs l'ignore et le contenu reste vide.
+ */
+export function writeHtml(doc: Y.Doc, html: string, origin?: unknown): void {
   const json = htmlToTiptapJSON(html);
   if (!json) return;
   try {
-    prosemirrorJSONToYXmlFragment(getSchema(getCachedServerExtensions()), json, doc.getXmlFragment(YDOC_FIELD));
+    const schema = getSchema(getCachedServerExtensions());
+    doc.transact(() => prosemirrorJSONToYXmlFragment(schema, json, doc.getXmlFragment(YDOC_FIELD)), origin);
   } catch (error) {
     console.warn('[ydoc-seed] writeHtml failed:', error);
   }
@@ -147,15 +152,47 @@ function seedClientId(html: string): number {
   return createHash('sha256').update(html).digest().readUInt32BE(0);
 }
 
-/** Ne garde qu'un exemplaire d'un contenu entièrement répété (A B A B → A B). */
-function removeRepeatedCopies(fragment: Y.XmlFragment): void {
-  const blocks = fragment.toArray().map((block) => block.toString());
-  for (let size = 1; size <= blocks.length / 2; size++) {
-    if (blocks.length % size === 0 && blocks.every((block, i) => block === blocks[i % size])) {
-      fragment.delete(size, blocks.length - size);
-      return;
-    }
+/**
+ * Ancien champ en HTML. Les mentions y sont enregistrées comme des liens, que le schéma ne
+ * connaît plus : seul leur texte est gardé. null si le contenu est illisible.
+ */
+function legacyToHtml(doc: Y.Doc): string | null {
+  try {
+    const json = JSON.stringify(TiptapTransformer.fromYdoc(doc, LEGACY_YDOC_FIELD), (key, value) =>
+      key === 'marks' && Array.isArray(value) ? value.filter((mark) => mark.type !== 'link') : value
+    );
+    return tiptapJSONToHtml(JSON.parse(json));
+  } catch (error) {
+    console.warn('[ydoc-seed] legacyToHtml failed:', error);
+    return null;
   }
+}
+
+/** Balises et texte, sans les attributs, les espaces ni les mentions (réduites à leur libellé). */
+function outlineOf(html: string | null): string {
+  return (html ?? '').replace(/<\/?a\b[^>]*>/g, '').replace(/<([\w-]+)[^>]*>/g, '<$1>').replace(/\s+/g, '');
+}
+
+/** Texte seul, sans espaces, pour comparer deux HTML dont seules les balises diffèrent. */
+function lettersOf(html: string | null | undefined): string {
+  return (html ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+}
+
+/**
+ * Retire les copies ajoutées par le bug à chaque ouverture : l'éditeur contient alors
+ * plusieurs fois, et exactement, l'ancien champ. Toute autre répétition peut être voulue
+ * par l'auteur : elle est gardée, car un doublon se corrige mais un texte effacé est perdu.
+ */
+function removeBugCopies(doc: Y.Doc, legacyHtml: string): void {
+  const content = doc.getXmlFragment(YDOC_FIELD);
+  const size = doc.getXmlFragment(LEGACY_YDOC_FIELD).length;
+  const copies = content.length / size;
+  if (copies < 2 || !Number.isInteger(copies)) return;
+
+  const blocks = content.toArray().map((block) => block.toString());
+  if (!blocks.every((block, i) => block === blocks[i % size])) return;
+  if (outlineOf(ydocToHtml(doc)) !== outlineOf(legacyHtml).repeat(copies)) return;
+  content.delete(size, content.length - size);
 }
 
 /** True si le document porte la trace du mauvais champ : son contenu est à réparer. */
@@ -171,12 +208,12 @@ export function hasLegacyContent(doc: Y.Doc): boolean {
  */
 function repairLegacyYdoc(doc: Y.Doc, html: string | null | undefined): void {
   if (!hasLegacyContent(doc)) return;
-  const content = doc.getXmlFragment(YDOC_FIELD);
+  const legacyHtml = legacyToHtml(doc);
   // Un HTML différent de l'ancien champ a été enregistré après lui, par l'éditeur ou la
   // carte mentale : c'est le plus récent. Sinon, c'est le texte de l'éditeur qui fait foi.
-  const htmlIsNewer = !isEmptyEditorHtml(html) && textOf(html) !== textOf(ydocToHtml(doc, LEGACY_YDOC_FIELD));
-  if (html && (content.length === 0 || htmlIsNewer)) writeHtml(doc, html);
-  removeRepeatedCopies(content);
+  const htmlIsNewer = legacyHtml !== null && !isEmptyEditorHtml(html) && lettersOf(html) !== lettersOf(legacyHtml);
+  if (html && (isYDocEmpty(doc) || htmlIsNewer)) writeHtml(doc, html);
+  if (legacyHtml !== null) removeBugCopies(doc, legacyHtml);
   const legacy = doc.getXmlFragment(LEGACY_YDOC_FIELD);
   legacy.delete(0, legacy.length);
 }
