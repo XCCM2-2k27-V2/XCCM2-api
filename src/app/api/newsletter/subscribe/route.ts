@@ -28,6 +28,7 @@ import {
     serverErrorResponse,
 } from "@/utils/api-response";
 import { sendNewsletterConfirmation } from "@/lib/email";
+import { DEFAULT_LOCALE, localeFromAcceptLanguage } from "@/lib/locale";
 import { ZodError } from "zod";
 
 /**
@@ -44,7 +45,10 @@ export async function POST(request: NextRequest) {
         const validatedData = newsletterSubscribeSchema.parse(body);
 
         // Envoie l'email de confirmation
-        await sendNewsletterConfirmation(validatedData.email);
+        await sendNewsletterConfirmation(
+            validatedData.email,
+            localeFromAcceptLanguage(request.headers.get("accept-language")) ?? DEFAULT_LOCALE
+        );
 
         // Retourne la réponse de succès
         return successResponse(

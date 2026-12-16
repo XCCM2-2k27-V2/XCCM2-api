@@ -21,21 +21,27 @@ vi.mock('ai', async (importOriginal) => {
     tool: vi.fn((config) => config),
   };
 });
-vi.mock('@ai-sdk/mistral', () => ({
-  mistral: vi.fn(() => 'mistral-mock-model'),
+vi.mock('@/lib/ai/provider', () => ({
+  getModel: vi.fn(() => 'mistral-mock-model'),
+  isAiConfigured: vi.fn(() => Boolean(process.env.MISTRAL_API_KEY)),
 }));
 vi.mock('@/lib/prisma', () => ({ default: mockPrisma }));
 vi.mock('@/lib/auth', () => ({
   extractTokenFromHeader: (header: string | null) =>
-    header?.startsWith('Bearer ') ? header.slice(7) : null,
+    header?.startsWith('Bearer ') ? header.slice(7) : header,
   verifyToken: mockVerifyToken,
 }));
 
 import { GET, POST } from '@/app/api/ai/agent/route';
 import { detectAgentIntent } from '@/lib/ai/editor-tools';
+// Limite de débit : Redis simulé, compteur toujours sous la limite.
+vi.mock('@/lib/redis', () => ({
+  default: { incrWithTtl: vi.fn(async () => ({ count: 1, ttl: 600 })) },
+}));
 
 const authenticatedHeaders = {
   'Content-Type': 'application/json',
+  'x-user-id': 'a'.repeat(24),
   Authorization: 'Bearer test-token',
 };
 
@@ -50,6 +56,7 @@ function makeRequest(body: object, headers = { 'Content-Type': 'application/json
 beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.MISTRAL_API_KEY;
+  mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Python' });
 });
 
 afterEach(() => {
@@ -81,6 +88,7 @@ function makeExecution(overrides: Record<string, unknown> = {}) {
   return {
     id: 'b'.repeat(24),
     ownerId: 'a'.repeat(24),
+    projectName: 'Python',
     prompt: 'Construis un cours sur Python',
     status: 'running',
     currentStep: 0,
@@ -234,8 +242,58 @@ describe('POST /api/ai/agent', () => {
     expect(mockGenerateText).toHaveBeenCalledTimes(1);
     expect(data.step.status).toBe('done');
     expect(data.actions).toHaveLength(1);
+    expect(mockPrisma.project.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ pr_name: 'Python' }),
+    }));
     expect(mockPrisma.agentExecution.update).toHaveBeenCalledTimes(1);
     expect(mockPrisma.agentExecution.update.mock.calls[0][0].data.steps[0].actions).toHaveLength(1);
+  });
+
+  it('refuse la deuxième étape si les droits projet ont été retirés', async () => {
+    const executionBeforeFirstStep = makeExecution({
+      steps: [
+        makeStep('structure-1', 'structure'),
+        makeStep('structure-2', 'structure', { title: 'Suite' }),
+      ],
+    });
+    const executionBeforeSecondStep = makeExecution({
+      steps: [
+        makeStep('structure-1', 'structure', {
+          status: 'done',
+          actions: [{ type: 'create_structure', data: { parts: [richPart()] }, status: 'pending' }],
+        }),
+        makeStep('structure-2', 'structure', { title: 'Suite' }),
+      ],
+    });
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique
+      .mockResolvedValueOnce(executionBeforeFirstStep)
+      .mockResolvedValueOnce(executionBeforeSecondStep);
+    mockPrisma.agentExecution.update.mockImplementation(async ({ data }) => ({
+      ...executionBeforeFirstStep,
+      ...data,
+    }));
+    mockPrisma.project.findFirst
+      .mockResolvedValueOnce({ pr_name: 'Python' })
+      .mockResolvedValueOnce(null);
+    process.env.MISTRAL_API_KEY = 'test-key';
+    mockGenerateText.mockResolvedValue(structureResult(richPart()));
+
+    const firstResponse = await POST(makeRequest({
+      operation: 'runStep',
+      executionId: 'b'.repeat(24),
+    }, authenticatedHeaders));
+    const secondResponse = await POST(makeRequest({
+      operation: 'runStep',
+      executionId: 'b'.repeat(24),
+    }, authenticatedHeaders));
+
+    expect(firstResponse.status).toBe(200);
+    expect(secondResponse.status).toBe(403);
+    expect(await secondResponse.json()).toMatchObject({ error: 'Accès refusé au projet' });
+    expect(mockPrisma.project.findFirst).toHaveBeenCalledTimes(2);
+    expect(mockGenerateText).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.agentExecution.update).toHaveBeenCalledTimes(1);
   });
 
   it('marque uniquement l’étape structure invalide failed après un retry', async () => {
@@ -485,7 +543,7 @@ describe('POST /api/ai/agent', () => {
     expect(data.intent).toMatchObject({ wantsCourse: false, wantsExercises: true });
   });
 
-  it('retourne 503 si MISTRAL_API_KEY est manquante', async () => {
+  it('retourne 503 si le fournisseur IA n’est pas configuré', async () => {
     mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
     mockPrisma.project.findFirst.mockResolvedValue({ pr_name: 'Python' });
 
@@ -496,7 +554,7 @@ describe('POST /api/ai/agent', () => {
     const data = await res.json();
 
     expect(res.status).toBe(503);
-    expect(data.error).toMatch(/MISTRAL_API_KEY/);
+    expect(data.error).toMatch(/Configuration IA indisponible/);
   });
 
   it('retourne plan, actions et agentMode', async () => {
@@ -661,76 +719,124 @@ describe('POST /api/ai/agent', () => {
     expect(res.status).toBe(403);
   });
 
-  it('rejette un status de checkpoint invalide', async () => {
+  it('refuse un checkpoint si le projet ne permet plus l’écriture', async () => {
     mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution());
+    mockPrisma.project.findFirst.mockResolvedValue(null);
 
     const res = await POST(makeRequest({
       operation: 'checkpoint',
       executionId: 'b'.repeat(24),
-      status: 'done',
     }, authenticatedHeaders));
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe('status invalide');
+    expect(res.status).toBe(403);
+    expect(mockPrisma.agentExecution.update).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['completed', true],
-    ['running', false],
-  ])('completedAt dépend du status %s', async (status, isFinal) => {
+  it('refuse un checkpoint si l’utilisateur n’est pas propriétaire', async () => {
     mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
-    mockPrisma.agentExecution.findUnique.mockResolvedValue({
-      id: 'b'.repeat(24),
-      ownerId: 'a'.repeat(24),
-      currentStep: 0,
-      steps: [],
-    });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({ ownerId: 'c'.repeat(24) }));
 
     const res = await POST(makeRequest({
       operation: 'checkpoint',
       executionId: 'b'.repeat(24),
-      status,
     }, authenticatedHeaders));
+
+    expect(res.status).toBe(403);
+    expect(mockPrisma.project.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.agentExecution.update).not.toHaveBeenCalled();
+  });
+
+  it('recalcule le checkpoint depuis les étapes stockées et ignore les champs falsifiés', async () => {
+    const storedSteps = [
+      { label: 'Analyse', status: 'done', actions: [{ type: 'create_structure', data: { stored: true } }] },
+      { label: 'Insertion', status: 'running', actions: [] },
+    ];
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({
+      steps: storedSteps,
+      result: { storedResult: true },
+    }));
+
+    const res = await POST(makeRequest({
+      operation: 'checkpoint',
+      executionId: 'b'.repeat(24),
+      status: 'completed',
+      currentStep: 999,
+      steps: [{ label: 'Forged', status: 'done' }],
+      result: { forged: true },
+      error: 'forged',
+    }, authenticatedHeaders));
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
 
     expect(res.status).toBe(200);
-    const completedAt = mockPrisma.agentExecution.update.mock.calls[0][0].data.completedAt;
-    if (isFinal) {
-      expect(completedAt).toBeInstanceOf(Date);
-    } else {
-      expect(completedAt).toBeNull();
-    }
+    expect(updateData).toMatchObject({
+      status: 'running',
+      currentStep: 1,
+      steps: storedSteps,
+      result: storedSteps[0].actions,
+      error: null,
+      completedAt: null,
+    });
+    expect(updateData.steps).not.toEqual([{ label: 'Forged', status: 'done' }]);
+    expect(updateData.result).not.toEqual({ forged: true });
   });
 
-  it.each([
-    { operation: 'createExecution', projectId: 'b'.repeat(24), prompt: 'Cours', steps: {} },
-    { operation: 'checkpoint', executionId: 'b'.repeat(24), status: 'running', steps: {} },
-  ])('rejette steps lorsque la valeur fournie n’est pas un tableau', async (body) => {
+  it('crée un checkpoint nominal depuis un état terminé stocké', async () => {
+    const storedActions = [{ type: 'create_exercise', data: { stored: true } }];
+    mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({
+      steps: [{ label: 'Exécution', status: 'done', actions: storedActions }],
+    }));
+
+    const res = await POST(makeRequest({
+      operation: 'checkpoint',
+      executionId: 'b'.repeat(24),
+    }, authenticatedHeaders));
+    const updateData = mockPrisma.agentExecution.update.mock.calls[0][0].data;
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.project.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ pr_name: 'Python' }),
+    }));
+    expect(updateData).toMatchObject({
+      status: 'completed',
+      currentStep: 1,
+      result: storedActions,
+      error: null,
+    });
+    expect(updateData.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('rejette steps fourni si sa valeur n’est pas un tableau lors de la création', async () => {
     mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
 
-    const res = await POST(makeRequest(body, authenticatedHeaders));
+    const res = await POST(makeRequest({
+      operation: 'createExecution',
+      projectId: 'b'.repeat(24),
+      prompt: 'Cours',
+      steps: {},
+    }, authenticatedHeaders));
 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe('steps invalide');
   });
 
-  it('rejette un currentStep hors des limites de steps', async () => {
+  it('ignore currentStep fourni et le recalcule depuis les étapes stockées', async () => {
     mockVerifyToken.mockResolvedValue({ userId: 'a'.repeat(24) });
-    mockPrisma.agentExecution.findUnique.mockResolvedValue({
-      id: 'b'.repeat(24),
-      ownerId: 'a'.repeat(24),
-      currentStep: 0,
-      steps: [],
-    });
+    mockPrisma.agentExecution.findUnique.mockResolvedValue(makeExecution({
+      steps: [{ label: 'Analyse', status: 'pending', actions: [] }],
+    }));
 
     const res = await POST(makeRequest({
       operation: 'checkpoint',
       executionId: 'b'.repeat(24),
       status: 'running',
-      currentStep: 1,
+      currentStep: 99,
     }, authenticatedHeaders));
 
-    expect(res.status).toBe(400);
-    expect((await res.json()).error).toBe('currentStep invalide');
+    expect(res.status).toBe(200);
+    expect(mockPrisma.agentExecution.update.mock.calls[0][0].data.currentStep).toBe(0);
   });
 
   it('rejette un prompt qui dépasse 2000 caractères', async () => {

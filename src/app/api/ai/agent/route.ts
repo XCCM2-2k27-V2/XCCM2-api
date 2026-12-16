@@ -1,8 +1,9 @@
+import { guardAiRoute } from '@/lib/rateLimit';
 /**
  * Agent IA — construction autonome de cours et d'exercices
  */
 import { generateText } from 'ai';
-import { mistral } from '@ai-sdk/mistral';
+import { getModel, isAiConfigured } from '@/lib/ai/provider';
 import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import {
@@ -26,7 +27,6 @@ const VERCEL_BUDGET_MS = (maxDuration - 20) * 1000;
 const RETRY_MIN_REMAINING_MS = 45_000;
 const EXERCISE_PASS_MIN_MS = 40_000;
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
-const ALLOWED_STATUS = ['planning', 'running', 'completed', 'failed', 'cancelled'] as const;
 const FINAL_STATUS = ['completed', 'failed', 'cancelled'] as const;
 
 type ToolChoice =
@@ -98,7 +98,7 @@ async function runAgentGeneration(
   const maxSteps = options.maxSteps ?? 2;
 
   return generateText({
-    model: mistral('mistral-medium-latest'),
+    model: getModel(),
     system: AGENT_SYSTEM_PROMPT + AGENT_PERFORMANCE_SUFFIX + buildContextBlock(context),
     messages,
     tools: getEditorTools(),
@@ -192,6 +192,9 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const startedAt = Date.now();
+  const blocked = await guardAiRoute(req, 'agent');
+  if (blocked) return blocked;
+
   let body: any;
 
   try {
@@ -239,8 +242,8 @@ export async function POST(req: Request) {
         let structureActions: AgentAction[] = [];
 
         if (intent.wantsCourse) {
-          if (!process.env.MISTRAL_API_KEY) {
-            return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
+          if (!isAiConfigured()) {
+            return Response.json({ error: 'Configuration IA indisponible' }, { status: 503 });
           }
           const planResult = await runAgentGeneration(
             [{
@@ -368,11 +371,16 @@ export async function POST(req: Request) {
         return Response.json({ execution: updated });
       }
 
+      const project = await assertProjectWriteAccess(ownerId, execution.projectName);
+      if (!project) {
+        return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
+      }
+
       if (['planning', 'completed', 'cancelled'].includes(execution.status)) {
         return Response.json({ error: 'Cette exécution ne peut pas lancer d’étape.' }, { status: 409 });
       }
-      if (!process.env.MISTRAL_API_KEY) {
-        return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
+      if (!isAiConfigured()) {
+        return Response.json({ error: 'Configuration IA indisponible' }, { status: 503 });
       }
 
       const steps = Array.isArray(execution.steps)
@@ -548,12 +556,6 @@ export async function POST(req: Request) {
       if (!body.executionId) {
         return Response.json({ error: 'executionId requis' }, { status: 400 });
       }
-      if (typeof body.status !== 'string' || !ALLOWED_STATUS.includes(body.status)) {
-        return Response.json({ error: 'status invalide' }, { status: 400 });
-      }
-      if (body.steps !== undefined && !Array.isArray(body.steps)) {
-        return Response.json({ error: 'steps invalide' }, { status: 400 });
-      }
       if (!isObjectId(body.executionId)) {
         return Response.json({ error: 'executionId invalide' }, { status: 400 });
       }
@@ -567,26 +569,37 @@ export async function POST(req: Request) {
       if (execution.ownerId !== ownerId) {
         return Response.json({ error: 'Accès refusé' }, { status: 403 });
       }
+      const project = await assertProjectWriteAccess(ownerId, execution.projectName);
+      if (!project) {
+        return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
+      }
 
-      const steps = body.steps ?? execution.steps;
-      const currentStep = body.currentStep === undefined ? execution.currentStep : body.currentStep;
-      if (!Array.isArray(steps)) {
+      if (!Array.isArray(execution.steps)) {
         return Response.json({ error: 'steps invalide' }, { status: 400 });
       }
-      if (!Number.isInteger(currentStep) || currentStep < 0 || currentStep > steps.length) {
-        return Response.json({ error: 'currentStep invalide' }, { status: 400 });
-      }
+      const steps = execution.steps;
+      const stepRecords = steps.filter((step): step is Record<string, unknown> => (
+        typeof step === 'object' && step !== null && !Array.isArray(step)
+      ));
+      const failedStep = stepRecords.find((step) => step.status === 'failed' || step.status === 'error');
+      const allDone = steps.length > 0 && stepRecords.length === steps.length
+        && stepRecords.every((step) => step.status === 'done');
+      const status = failedStep ? 'failed' : allDone ? 'completed' : 'running';
+      const currentStep = stepRecords.findIndex((step) => step.status !== 'done');
+      const result = stepRecords.flatMap((step) => (
+        Array.isArray(step.actions) ? step.actions : []
+      ));
 
       const updated = await prisma.agentExecution.update({
         where: { id: body.executionId },
         data: {
-          status: body.status,
-          currentStep,
+          status,
+          currentStep: currentStep < 0 ? steps.length : currentStep,
           steps,
-          result: body.result ?? execution.result,
-          error: body.error ?? null,
-          completedAt: FINAL_STATUS.includes(body.status)
-            ? new Date()
+          result,
+          error: typeof failedStep?.error === 'string' ? failedStep.error : null,
+          completedAt: FINAL_STATUS.includes(status)
+            ? execution.completedAt ?? new Date()
             : null,
         },
       });
@@ -658,8 +671,8 @@ export async function POST(req: Request) {
       return Response.json({ error: 'Accès refusé au projet' }, { status: 403 });
     }
 
-    if (!process.env.MISTRAL_API_KEY) {
-      return Response.json({ error: 'Configuration IA indisponible : MISTRAL_API_KEY manquante' }, { status: 503 });
+    if (!isAiConfigured()) {
+      return Response.json({ error: 'Configuration IA indisponible' }, { status: 503 });
     }
 
     const coreMessages = ((messages || []) as Array<{ role?: string; content?: string }>).map((msg) => ({

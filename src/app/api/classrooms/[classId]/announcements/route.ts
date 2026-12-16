@@ -74,18 +74,19 @@ import {
     forbiddenResponse,
     notFoundResponse,
 } from "@/utils/api-response";
+import { FRONT_PAGES } from "@/lib/routes";
 
 // ─── GET /api/classrooms/[classId]/announcements ─────────────────────────────
 // Returns all announcements for the class (teachers + enrolled students)
 export async function GET(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         // Check user is member of this class (teacher or student)
         const classroom = await prisma.classroom.findUnique({
@@ -129,13 +130,13 @@ export async function GET(
 // Creates an announcement (teacher only) and notifies all enrolled students
 export async function POST(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         // Only the teacher can post announcements
         const classroom = await prisma.classroom.findUnique({
@@ -166,7 +167,6 @@ export async function POST(
                 author: {
                     select: { user_id: true, firstname: true, lastname: true, profile_picture: true },
                 },
-                comments: [],
             },
         });
 
@@ -175,14 +175,15 @@ export async function POST(
             user_id: enrollment.student_id,
             type: "NEW_ANNOUNCEMENT",
             message: `Nouvelle annonce dans la classe "${classroom.name}"`,
-            link: `/classrooms/${classId}`,
+            link: FRONT_PAGES.classroom(classId),
         }));
 
         if (notificationData.length > 0) {
             await prisma.notification.createMany({ data: notificationData });
         }
 
-        return successResponse("Annonce publiée avec succès", { announcement }, 201);
+        // Une annonce qui vient d'être publiée n'a pas encore de commentaire
+        return successResponse("Annonce publiée avec succès", { announcement: { ...announcement, comments: [] } }, 201);
     } catch (error) {
         return serverErrorResponse("Erreur lors de la publication", error instanceof Error ? error.message : undefined);
     }

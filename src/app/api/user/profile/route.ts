@@ -80,9 +80,13 @@ export async function PUT(request: NextRequest) {
             }
 
             // Save
-            const { saveProfilePicture } = await import("@/lib/storage");
-            const profilePicturePath = await saveProfilePicture(profilePictureFile);
-            updateData.profile_picture = profilePicturePath;
+            const { saveProfilePicture, UnsupportedImageError } = await import("@/lib/storage");
+            try {
+                updateData.profile_picture = await saveProfilePicture(profilePictureFile);
+            } catch (err) {
+                if (err instanceof UnsupportedImageError) return errorResponse(err.message, undefined, 400);
+                throw err;
+            }
         }
 
         // 5. Update Database

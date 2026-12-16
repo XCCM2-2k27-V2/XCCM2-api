@@ -3,6 +3,7 @@
 import React, { useEffect, useState, Suspense } from 'react';
 import { signIn } from 'next-auth/react';
 import { useSearchParams } from 'next/navigation';
+import { FRONT_PAGES, frontUrl } from '@/lib/routes';
 
 const OAUTH_ERROR_MESSAGES: Record<string, string> = {
     OAuthSignin:           'Impossible de lancer la connexion OAuth. Réessayez.',
@@ -24,7 +25,7 @@ const CROSS_ORIGIN_PROVIDERS: Record<string, 'google' | 'azure-ad'> = {
 
 function SignInContent() {
     const searchParams = useSearchParams();
-    const callbackUrl = searchParams.get('callbackUrl') || 'http://localhost:3000/edit-home';
+    const callbackUrl = searchParams.get('callbackUrl') || frontUrl(FRONT_PAGES.editHome);
     const error = searchParams.get('error');
 
     // Parse mode and provider from URL or callbackUrl
@@ -172,7 +173,7 @@ function SignInContent() {
                             </div>
 
                             <a
-                                href={`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000'}/login`}
+                                href={frontUrl(FRONT_PAGES.login)}
                                 className="block text-center text-sm font-medium text-[#99334C] hover:text-[#7a283d] transition-colors"
                             >
                                 Retour à la connexion classique

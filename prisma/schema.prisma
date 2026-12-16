@@ -39,8 +39,8 @@ model User {
 
   // Relation inverse : un utilisateur peut avoir plusieurs projets
   projects            Project[]
-  receivedInvitations Invitation[] @relation("GuestInvitations")
-  sentInvitations     Invitation[] @relation("HostInvitations")
+  receivedInvitations Invitation[]  @relation("GuestInvitations")
+  sentInvitations     Invitation[]  @relation("HostInvitations")
   likes               Like[]
   project_likes       ProjectLike[]
   views               View[]
@@ -62,7 +62,7 @@ model User {
   enrollments       Enrollment[] @relation("StudentEnrollments")
   created_exercises Exercise[]   @relation("CreatedExercises")
   submissions       Submission[] @relation("StudentSubmissions")
-  
+
   // Relations Devoirs et Annonces
   assignment_submissions AssignmentSubmission[]
   learning_activities    LearningActivity[]
@@ -71,8 +71,8 @@ model User {
   notifications          Notification[]
 
   // Versioning
-  created_revisions  ProjectRevision[] @relation("CreatedRevisions")
-  granule_revisions  GranuleRevision[] @relation("GranuleRevisionAuthor")
+  created_revisions ProjectRevision[] @relation("CreatedRevisions")
+  granule_revisions GranuleRevision[] @relation("GranuleRevisionAuthor")
 
   // Préférences et réglages (JSON flexible)
   settings Json?
@@ -183,6 +183,9 @@ model Part {
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id])
 
+  // Objectifs d'apprentissage de la partie (parcours étudiant, P6)
+  objectives LearningObjective[]
+
   //A part has one or more chapters
 
   chapters Chapter[]
@@ -208,6 +211,9 @@ model Chapter {
 
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id])
+
+  // Objectifs d'apprentissage du chapitre (parcours étudiant, P6)
+  objectives LearningObjective[]
 
   //A chapter has one or more paragraphs
   paragraphs Paragraph[]
@@ -261,6 +267,10 @@ model Notion {
 
   // Historique collaboratif
   revisions GranuleRevision[]
+  passages  CoursePassage[]
+
+  // Graphe de connaissances : mentions faites par cette notion
+  outgoing_links NotionLink[] @relation("NotionLinkSource")
 
   //Contraintes d'unicité
   @@unique([parent_para, notion_name])
@@ -268,6 +278,66 @@ model Notion {
   @@index([parent_para])
   @@index([owner_id])
   @@map("notions")
+}
+
+/// Mention d'une notion (cible) dans le contenu d'une autre (source) : graphe de connaissances.
+/// Index dérivé du HTML de la source, resynchronisé à chaque enregistrement de son contenu
+/// (PATCH /api/projects/{pr_name}/granules/{id}). La cible n'est volontairement pas une
+/// relation : un lien vers une notion supprimée est conservé pour être signalé comme rompu.
+model NotionLink {
+  link_id    String   @id @default(auto()) @map("_id") @db.ObjectId
+  source_id  String   @db.ObjectId
+  source     Notion   @relation("NotionLinkSource", fields: [source_id], references: [notion_id], onDelete: Cascade)
+  target_id  String   @db.ObjectId
+  project_id String   @db.ObjectId
+  created_at DateTime @default(now())
+
+  @@unique([source_id, target_id])
+  @@index([target_id])
+  @@index([project_id])
+  @@map("notion_links")
+}
+
+/// Corbeille. Avant de supprimer un granule, DELETE /granules/{id} range ici un
+/// document par élément supprimé (DeletedGranule) et un par révision de ses notions
+/// (DeletedRevision), reliés par root_id, l'identifiant de l'élément dont la
+/// suppression a été demandée. Chaque copie a ainsi la taille du document d'origine et
+/// tient sous la limite de 16 Mo de MongoDB, même quand l'historique complet la
+/// dépasse (les images sont en base64 dans le texte).
+/// L'annulation restaure uniquement depuis ces copies ; tout est effacé après 30 jours.
+model DeletedGranule {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  root_id      String   @db.ObjectId // élément dont la suppression a été demandée
+  granule_id   String   @unique @db.ObjectId
+  granule_type String // part | chapter | paragraph | notion
+  parent_id    String   @db.ObjectId
+  data         Json // champs de l'élément, sans ses enfants ni son document collaboratif
+  ydoc         Bytes? // document collaboratif, gardé en binaire
+  project_id   String   @db.ObjectId
+  deleted_by   String   @db.ObjectId
+  deleted_at   DateTime
+
+  @@index([root_id])
+  @@index([deleted_at])
+  @@map("deleted_granules")
+}
+
+/// Révision d'une notion supprimée (voir DeletedGranule), identifiant d'origine compris.
+model DeletedRevision {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  root_id        String   @db.ObjectId
+  revision_id    String   @unique @db.ObjectId
+  notion_id      String   @db.ObjectId
+  project_id     String   @db.ObjectId
+  author_id      String   @db.ObjectId
+  content_before String
+  content_after  String
+  created_at     DateTime
+  deleted_at     DateTime
+
+  @@index([root_id])
+  @@index([deleted_at])
+  @@map("deleted_revisions")
 }
 
 // 1. Définition de l'énumération (Note: MongoDB supporte les enums via Prisma)
@@ -386,6 +456,7 @@ model Template {
 
   // Métadonnées
   usage_count Int @default(0) // Nombre de fois utilisé
+
   @@index([creator_id])
   @@map("templates")
 }
@@ -403,6 +474,7 @@ model VaultItem {
 
   owner_id String @db.ObjectId
   owner    User   @relation(fields: [owner_id], references: [user_id], onDelete: Cascade)
+
   @@index([owner_id])
   @@map("vault_items")
 }
@@ -422,6 +494,7 @@ model MarketplaceItem {
 
   seller_id String @db.ObjectId
   seller    User   @relation(fields: [seller_id], references: [user_id], onDelete: Cascade)
+
   @@index([seller_id])
   @@index([published_at])
   @@index([type, published_at])
@@ -450,6 +523,7 @@ model Classroom {
 
   // Seuil de réussite en % du barème (null = 50 % par défaut)
   pass_threshold Int?
+
   @@index([teacher_id])
   @@map("classrooms")
 }
@@ -506,24 +580,24 @@ model Assignment {
   classroom_id String    @db.ObjectId
   classroom    Classroom @relation(fields: [classroom_id], references: [id], onDelete: Cascade)
 
-  submissions  AssignmentSubmission[]
+  submissions AssignmentSubmission[]
 
   @@index([classroom_id])
   @@map("assignments")
 }
 
 model AssignmentSubmission {
-  id            String   @id @default(auto()) @map("_id") @db.ObjectId
-  content       String   // Texte ou URL Cloudinary
-  score         Float?
-  feedback      String?
-  submitted_at  DateTime @default(now())
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  content      String // Texte ou URL Cloudinary
+  score        Float?
+  feedback     String?
+  submitted_at DateTime @default(now())
 
   assignment_id String     @db.ObjectId
   assignment    Assignment @relation(fields: [assignment_id], references: [id], onDelete: Cascade)
 
-  student_id    String @db.ObjectId
-  student       User   @relation(fields: [student_id], references: [user_id], onDelete: Cascade)
+  student_id String @db.ObjectId
+  student    User   @relation(fields: [student_id], references: [user_id], onDelete: Cascade)
 
   @@unique([assignment_id, student_id])
   @@index([assignment_id])
@@ -532,18 +606,18 @@ model AssignmentSubmission {
 }
 
 model Announcement {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  content      String
-  created_at   DateTime @default(now())
-  updated_at   DateTime @updatedAt
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  content    String
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
 
   classroom_id String    @db.ObjectId
   classroom    Classroom @relation(fields: [classroom_id], references: [id], onDelete: Cascade)
 
-  author_id    String @db.ObjectId
-  author       User   @relation("AnnouncementAuthor", fields: [author_id], references: [user_id], onDelete: Cascade)
+  author_id String @db.ObjectId
+  author    User   @relation("AnnouncementAuthor", fields: [author_id], references: [user_id], onDelete: Cascade)
 
-  comments     AnnouncementComment[]
+  comments AnnouncementComment[]
 
   @@index([classroom_id])
   @@index([author_id])
@@ -551,15 +625,15 @@ model Announcement {
 }
 
 model AnnouncementComment {
-  id              String   @id @default(auto()) @map("_id") @db.ObjectId
-  content         String
-  created_at      DateTime @default(now())
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  content    String
+  created_at DateTime @default(now())
 
   announcement_id String       @db.ObjectId
   announcement    Announcement @relation(fields: [announcement_id], references: [id], onDelete: Cascade)
 
-  author_id       String @db.ObjectId
-  author          User   @relation(fields: [author_id], references: [user_id], onDelete: Cascade)
+  author_id String @db.ObjectId
+  author    User   @relation(fields: [author_id], references: [user_id], onDelete: Cascade)
 
   @@index([announcement_id])
   @@index([author_id])
@@ -568,14 +642,14 @@ model AnnouncementComment {
 
 model Notification {
   id         String   @id @default(auto()) @map("_id") @db.ObjectId
-  type       String   // NEW_ASSIGNMENT, COURSE_UPDATE, NEW_ANNOUNCEMENT, PROJECT_INVITATION
+  type       String // NEW_ASSIGNMENT, COURSE_UPDATE, NEW_ANNOUNCEMENT, PROJECT_INVITATION
   message    String
   link       String?
   is_read    Boolean  @default(false)
   created_at DateTime @default(now())
 
-  user_id    String @db.ObjectId
-  user       User   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  user_id String @db.ObjectId
+  user    User   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
   @@index([user_id])
   @@index([is_read])
@@ -616,6 +690,7 @@ model Exercise {
   creator    User   @relation("CreatedExercises", fields: [creator_id], references: [user_id])
 
   submissions Submission[]
+
   @@index([project_id])
   @@index([part_id])
   @@index([chapter_id])
@@ -632,15 +707,39 @@ model Submission {
   feedback     String? // Commentaire global
   submitted_at DateTime @default(now())
 
+  // État de correction (parcours étudiant, P6). Invariant : score = null <=> PENDING_REVIEW.
+  // null sur les soumissions antérieures à ce champ (déduire alors l'état de score).
+  // Le détail de la correction (proposition de l'IA, historique) est dans SubmissionReview.
+  status SubmissionStatus?
+
   // Relations
   student_id String @db.ObjectId
   student    User   @relation("StudentSubmissions", fields: [student_id], references: [user_id], onDelete: Cascade)
 
   exercise_id String   @db.ObjectId
   exercise    Exercise @relation(fields: [exercise_id], references: [id], onDelete: Cascade)
+
   @@index([student_id])
   @@index([exercise_id])
   @@map("submissions")
+}
+
+/// Correction d'une soumission par l'enseignant (parcours étudiant, P6) : classe de la tentative,
+/// note proposée par l'IA pour les QRO/QROA, validation et historique des notes.
+/// Modèle propre au parcours : Submission ne porte que son statut.
+model SubmissionReview {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  submission_id String   @unique @db.ObjectId // Submission.id (une correction par soumission)
+  classroom_id  String   @db.ObjectId // classe dont l'enseignant corrige
+  ai_score      Float? // proposition de l'IA, en attente de validation
+  ai_feedback   String?
+  reviewed_by   String?  @db.ObjectId // dernier enseignant ayant validé ou révisé
+  reviewed_at   DateTime?
+  grade_history GradeChange[] // notes remplacées, à chaque validation ou révision
+  created_at    DateTime @default(now())
+
+  @@index([classroom_id])
+  @@map("submission_reviews")
 }
 
 // --- VERSIONING / REVISIONS ---
@@ -648,8 +747,8 @@ model Submission {
 // Suivi collaboratif des modifications par notion (git blame / git diff)
 model GranuleRevision {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
-  content_before String   // HTML avant la modification
-  content_after  String   // HTML après la modification
+  content_before String // HTML avant la modification
+  content_after  String // HTML après la modification
   created_at     DateTime @default(now())
 
   notion_id String @db.ObjectId
@@ -669,10 +768,10 @@ model GranuleRevision {
 }
 
 model ProjectRevision {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  label        String?  // Nom optionnel donné par l'auteur ex: "Avant refonte Partie 2"
-  snapshot     Json     // Arbre complet: { project, structure (parts->chapters->paras->notions) }
-  created_at   DateTime @default(now())
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  label      String? // Nom optionnel donné par l'auteur ex: "Avant refonte Partie 2"
+  snapshot   Json // Arbre complet: { project, structure (parts->chapters->paras->notions) }
+  created_at DateTime @default(now())
 
   // Clé étrangère vers le projet
   project_id String  @db.ObjectId
@@ -691,6 +790,30 @@ model ProjectRevision {
 // Journal de lecture des étudiants dans le lecteur de classe.
 // Les exercices et devoirs ne sont pas dupliqués ici : ils sont datés
 // dans Submission et AssignmentSubmission.
+/// Objectif d'apprentissage d'une partie ou d'un chapitre (P6).
+/// id : identifiant stable généré à la création, référencé par Exercise.settings.objectiveIds.
+type LearningObjective {
+  id    String
+  label String
+}
+
+/// État de correction d'une soumission d'exercice (P6).
+enum SubmissionStatus {
+  AUTO_GRADED // notée automatiquement (QCU, QCM, trous, QRO exacte, CODE, ou IA hors classe)
+  PENDING_REVIEW // en attente de validation par l'enseignant (score = null)
+  GRADED // note validée ou révisée par l'enseignant
+}
+
+/// Note remplacée lors d'une validation ou d'une révision (P6).
+type GradeChange {
+  score       Float?
+  feedback    String?
+  status      SubmissionStatus?
+  changed_by  String
+  changed_at  DateTime
+  reason      String?
+}
+
 enum ActivityType {
   DOCUMENT_OPEN // ouverture d'un cours de la classe
   NOTION_READ // lecture d'une notion
@@ -740,4 +863,23 @@ model AgentExecution {
   @@index([projectName])
   @@index([ownerId, updatedAt])
   @@map("agent_executions")
+}
+
+model CoursePassage {
+  passage_id   String   @id @default(auto()) @map("_id") @db.ObjectId
+  project_id   String   @db.ObjectId
+  notion_id    String   @db.ObjectId
+  notion_name  String
+  para_name    String
+  position     Int
+  text         String
+  text_norm    String // pour les textes en minuscules 
+  content_hash String
+  updated_at   DateTime @updatedAt
+
+  notion Notion @relation(fields: [notion_id], references: [notion_id], onDelete: Cascade)
+
+  @@index([project_id])
+  @@index([notion_id])
+  @@map("course_passages")
 }

@@ -200,6 +200,8 @@ import {
 } from "@/utils/api-response";
 import { ZodError } from "zod";
 import { renumberNotionsAfterDelete, renumberNotionsAfterUpdate } from "@/utils/granule-helpers";
+import { indexNotionSafe } from "@/lib/ai/retrieval";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 
 type RouteParams = {
     params: Promise<{
@@ -510,10 +512,12 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                     notion_number: validatedData.notion_number,
                 }),
                 ...(validatedData.notion_content && {
-                    notion_content: validatedData.notion_content,
+                    notion_content: sanitizeRichContent(validatedData.notion_content),
                 }),
             },
         });
+        // 🔎 Réindexer la notion (ne fait rien si le contenu n'a pas changé)
+        await indexNotionSafe(updatedNotion.notion_id);
 
         /* Renumérotation si le numéro a changé
         if (

@@ -37,7 +37,7 @@ describe("seuil de réussite de la classe", () => {
 describe("PATCH notation d'un devoir", () => {
     const call = (body: unknown, user = "prof") =>
         grade(new NextRequest("http://x", { method: "PATCH", headers: { "x-user-id": user }, body: JSON.stringify(body) }),
-            { params: { classId: "c1", assignmentId: "d1" } });
+            { params: Promise.resolve({ classId: "c1", assignmentId: "d1" }) });
 
     beforeEach(() => {
         mockPrisma.classroom.findUnique.mockReset().mockResolvedValue({ id: "c1", teacher_id: "prof" });

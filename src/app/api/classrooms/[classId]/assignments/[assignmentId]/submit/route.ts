@@ -108,13 +108,13 @@ import {
 // Student submits their answer (text or Cloudinary URL)
 export async function POST(
     request: NextRequest,
-    { params }: { params: { classId: string; assignmentId: string } }
+    { params }: { params: Promise<{ classId: string; assignmentId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId, assignmentId } = params;
+        const { classId, assignmentId } = await params;
 
         // Verify student is enrolled
         const enrollment = await prisma.enrollment.findFirst({
@@ -165,13 +165,13 @@ export async function POST(
 // Teacher grades a submission: sets score + feedback
 export async function PATCH(
     request: NextRequest,
-    { params }: { params: { classId: string; assignmentId: string } }
+    { params }: { params: Promise<{ classId: string; assignmentId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId, assignmentId } = params;
+        const { classId, assignmentId } = await params;
 
         // Only teacher can grade
         const classroom = await prisma.classroom.findUnique({ where: { id: classId } });

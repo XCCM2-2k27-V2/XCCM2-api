@@ -40,6 +40,7 @@ export interface PartForExport {
 export interface ChapterForExport {
     chapter_number: number;
     chapter_title: string;
+    chapter_intro?: string | null;
     paragraphs: ParagraphForExport[];
 }
 
@@ -49,6 +50,7 @@ export interface ChapterForExport {
 export interface ParagraphForExport {
     para_number: number;
     para_name: string;
+    para_intro?: string | null;
     notions: NotionForExport[];
 }
 
@@ -105,11 +107,13 @@ export type PrismaProjectWithRelations = {
             chapter_id: string;
             chapter_number: number;
             chapter_title: string;
+            chapter_intro: string | null;
             parent_part: string;
             paragraphs: Array<{
                 para_id: string;
                 para_number: number;
                 para_name: string;
+                para_intro: string | null;
                 parent_chapter: string;
                 notions: Array<{
                     notion_id: string;
@@ -121,4 +125,30 @@ export type PrismaProjectWithRelations = {
             }>;
         }>;
     }>;
+};
+
+/** Options de mise en page des documents exportés (PDF et DOCX) */
+export type PageSize = "A4" | "Letter";
+export type PageOrientation = "portrait" | "landscape";
+export type PageMargins = "narrow" | "normal" | "wide";
+
+export interface ExportLayout {
+    pageSize: PageSize;
+    orientation: PageOrientation;
+    margins: PageMargins;
+}
+
+export const DEFAULT_EXPORT_LAYOUT: ExportLayout = {
+    pageSize: "A4",
+    orientation: "portrait",
+    margins: "normal",
+};
+
+/** Marges en centimètres */
+export const MARGIN_CM: Record<PageMargins, number> = { narrow: 1, normal: 2, wide: 3 };
+
+/** Dimensions de page en centimètres (portrait) */
+export const PAGE_CM: Record<PageSize, { width: number; height: number }> = {
+    A4: { width: 21, height: 29.7 },
+    Letter: { width: 21.59, height: 27.94 },
 };

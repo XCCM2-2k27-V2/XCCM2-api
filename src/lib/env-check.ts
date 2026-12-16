@@ -2,6 +2,7 @@
  * Vérifie au démarrage que les variables d'environnement critiques sont définies.
  * Stockage : Supabase (cloud) OU MinIO (datacenter / Docker).
  */
+import { isSupabaseConfigured } from "./supabase";
 
 const REQUIRED_CORE = ["JWT_SECRET", "DATABASE_URL"] as const;
 
@@ -11,8 +12,6 @@ const MINIO_VARS = [
     "MINIO_SECRET_KEY",
     "MINIO_PUBLIC_URL",
 ] as const;
-
-const SUPABASE_VARS = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"] as const;
 
 const PRODUCTION_EXTRA = ["REDIS_PASSWORD"] as const;
 
@@ -30,7 +29,7 @@ export function checkEnv(): void {
         );
     }
 
-    const hasSupabase = SUPABASE_VARS.every((key) => !!process.env[key]);
+    const hasSupabase = isSupabaseConfigured();
     const hasMinio = MINIO_VARS.every((key) => !!process.env[key]);
 
     if (!hasSupabase && !hasMinio) {

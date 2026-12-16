@@ -7,6 +7,7 @@ import {
     serverErrorResponse,
 } from "@/utils/api-response";
 import { sendPasswordResetEmail } from "@/services/emailService";
+import { DEFAULT_LOCALE, localeFromAcceptLanguage, localeFromSettings } from "@/lib/locale";
 import { rateLimit, getClientIp } from "@/lib/rateLimit";
 
 /**
@@ -72,7 +73,11 @@ export async function POST(request: NextRequest) {
             });
 
             try {
-                await sendPasswordResetEmail(email, resetToken);
+                // Langue du profil, sinon celle du navigateur qui fait la demande.
+                const locale = localeFromSettings(user.settings)
+                    ?? localeFromAcceptLanguage(request.headers.get("accept-language"))
+                    ?? DEFAULT_LOCALE;
+                await sendPasswordResetEmail(email, resetToken, locale);
             } catch (mailError) {
                 console.error("Impossible d'envoyer l'email:", mailError);
             }

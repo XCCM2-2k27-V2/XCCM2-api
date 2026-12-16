@@ -9,6 +9,7 @@
 
 import prisma from "@/lib/prisma";
 import { computeClassAnalytics, type ClassAnalyticsInput } from "./class-analytics";
+import { FRONT_PAGES } from "@/lib/routes";
 
 export const INACTIVITY_DAYS = 14;
 export const NEVER_ACTIVE_GRACE_DAYS = 7;
@@ -104,7 +105,7 @@ export function buildAlertNotifications(
             user_id: classroom.teacherId,
             type: DROPOUT_ALERT,
             message: `Risque de décrochage dans « ${classroom.name} » : ${risk.name} — ${risk.reasons}.`,
-            link: `/classrooms/${classroom.id}/analytics/${risk.studentId}`,
+            link: FRONT_PAGES.classroomStudent(classroom.id, risk.studentId),
         });
         const disengaged = risk.signals.includes("inactive") || risk.signals.includes("never_active");
         if (options.remindStudents && disengaged) {
@@ -114,7 +115,7 @@ export function buildAlertNotifications(
                 message: risk.inactiveDays === null
                     ? `Vous n'avez pas encore commencé « ${classroom.name} ». Votre progression vous attend !`
                     : `Cela fait ${plural(risk.inactiveDays, "jour")} que vous n'avez rien fait dans « ${classroom.name} ». Reprenez là où vous en étiez !`,
-                link: `/classrooms/${classroom.id}/progress`,
+                link: FRONT_PAGES.classroomProgress(classroom.id),
             });
         }
     }

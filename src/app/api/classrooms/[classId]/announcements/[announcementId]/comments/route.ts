@@ -84,13 +84,13 @@ import {
 // Any class member (teacher OR student) can comment
 export async function POST(
     request: NextRequest,
-    { params }: { params: { classId: string; announcementId: string } }
+    { params }: { params: Promise<{ classId: string; announcementId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId, announcementId } = params;
+        const { classId, announcementId } = await params;
 
         // Verify user is member
         const classroom = await prisma.classroom.findUnique({
@@ -143,13 +143,13 @@ export async function POST(
 // Query param: commentId. Allowed by comment author or teacher.
 export async function DELETE(
     request: NextRequest,
-    { params }: { params: { classId: string; announcementId: string } }
+    { params }: { params: Promise<{ classId: string; announcementId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId, announcementId } = params;
+        const { classId, announcementId } = await params;
         const commentId = request.nextUrl.searchParams.get("commentId");
 
         if (!commentId) return errorResponse("commentId requis");

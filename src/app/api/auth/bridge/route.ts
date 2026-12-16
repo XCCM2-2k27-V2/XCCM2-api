@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/nextauth";
 import prisma from "@/lib/prisma";
 import { generateToken, toPublicUser } from "@/lib/auth";
+import { FRONT_PAGES } from "@/lib/routes";
 
 export async function GET(request: NextRequest) {
     try {
@@ -15,7 +16,7 @@ export async function GET(request: NextRequest) {
         if (!session || !session.user || !session.user.email) {
             console.error("[Bridge] No session found");
             const mode = request.nextUrl.searchParams.get("mode") || "login";
-            const redirectPath = mode === "register" ? "/register" : "/login";
+            const redirectPath = mode === "register" ? FRONT_PAGES.register : FRONT_PAGES.login;
             return NextResponse.redirect(`${frontendUrl}${redirectPath}?error=SessionMissing`);
         }
 
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest) {
                 });
             } else {
                 console.error("[Bridge] User not found during login mode:", session.user.email);
-                return NextResponse.redirect(`${frontendUrl}/login?error=UserNotFound`);
+                return NextResponse.redirect(`${frontendUrl}${FRONT_PAGES.login}?error=UserNotFound`);
             }
         } else {
             // L'utilisateur existe déjà
@@ -80,7 +81,7 @@ export async function GET(request: NextRequest) {
         const token = await generateToken(publicUser);
 
         // 4. Redirect to Frontend with Token
-        const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
+        const redirectUrl = new URL(`${frontendUrl}${FRONT_PAGES.authCallback}`);
         redirectUrl.searchParams.set("token", token);
         if (mode === "register") {
             redirectUrl.searchParams.set("mode", "register");
@@ -94,7 +95,7 @@ export async function GET(request: NextRequest) {
         console.error(`[Bridge] Critical error during ${mode}:`, error);
 
         const frontendUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://xccm-2.vercel.app";
-        const redirectPath = mode === "register" ? "/register" : "/login";
+        const redirectPath = mode === "register" ? FRONT_PAGES.register : FRONT_PAGES.login;
         return NextResponse.redirect(`${frontendUrl}${redirectPath}?error=BridgeError`);
     }
 }

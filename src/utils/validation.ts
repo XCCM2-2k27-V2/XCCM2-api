@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import { sanitizeRichHtml } from "./sanitize-html";
 
 /**
  * Schéma de validation pour l'inscription d'un utilisateur
@@ -66,18 +67,24 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 
 /**
+ * Nom de projet : lettres de toutes les langues, chiffres, espaces et ponctuation
+ * courante, y compris typographique (’ « » – …) que les claviers et le copier-coller insèrent.
+ */
+const projectNameSchema = z
+    .string()
+    .trim()
+    .min(3, "Le nom du projet doit contenir au moins 3 caractères")
+    .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
+    .regex(
+        /^[\p{L}\p{M}\p{N}\s.\-_()!?:;,'"/&#@[\]+°’‘“”«»–—…]+$/u,
+        "Le nom du projet contient un caractère non autorisé (évitez par exemple % * < > { } | \\ et les émojis)"
+    );
+
+/**
  * Schéma de validation pour la création d'un projet
  */
 export const createProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        ),
+    pr_name: projectNameSchema,
     overwrite: z.boolean().optional(),
 });
 
@@ -85,16 +92,7 @@ export const createProjectSchema = z.object({
  * Schéma de validation pour la modification d'un projet
  */
 export const updateProjectSchema = z.object({
-    pr_name: z
-        .string()
-        .min(3, "Le nom du projet doit contenir au moins 3 caractères")
-        .max(100, "Le nom du projet ne peut pas dépasser 100 caractères")
-        .trim()
-        .regex(
-            /^[a-zA-Z0-9\s\.\-_àâäéèêëïîôùûüÿçÀÂÄÉÈÊËÏÎÔÙÛÜŸÇ\(\)!?\:\,\'\"\/&\#\@\[\]]+$/,
-            "Le nom du projet ne peut contenir que des lettres, chiffres, espaces et ponctuation standard"
-        )
-        .optional(),
+    pr_name: projectNameSchema.optional(),
 
     description: z.string().trim().optional(),
     category: z.string().trim().optional(),
@@ -145,6 +143,7 @@ export const createPartSchema = z.object({
     part_intro: z
         .string()//.max(1000, "L'introduction ne peut pas dépasser 1000 caractères")
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     part_number: z
@@ -167,6 +166,7 @@ export const updatePartSchema = z.object({
     part_intro: z
         .string()//.max(1000, "L'introduction ne peut pas dépasser 1000 caractères")
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     part_number: z
@@ -194,6 +194,7 @@ export const createChapterSchema = z.object({
     chapter_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     chapter_number: z
@@ -216,6 +217,7 @@ export const updateChapterSchema = z.object({
     chapter_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     chapter_number: z
@@ -243,6 +245,7 @@ export const createParagraphSchema = z.object({
     para_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     para_number: z
@@ -265,6 +268,7 @@ export const updateParagraphSchema = z.object({
     para_intro: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 
     para_number: z
@@ -296,7 +300,8 @@ export const createNotionSchema = z.object({
 
     notion_content: z
         .string()
-        .trim(),
+        .trim()
+        .transform(sanitizeRichHtml),
 });
 
 /**
@@ -319,6 +324,7 @@ export const updateNotionSchema = z.object({
     notion_content: z
         .string()
         .trim()
+        .transform(sanitizeRichHtml)
         .optional(),
 }).refine(
     (data) => data.notion_name || data.notion_number || data.notion_content,
@@ -426,13 +432,37 @@ export const enrollClassroomSchema = z.object({
     join_code: z.string().trim().min(3, "Le code est trop court").max(12, "Le code est trop long"),
 });
 
+// ============================================================================
+// OBJECTIFS D'APPRENTISSAGE (parcours étudiant, P6)
+// ============================================================================
+
+export const MAX_OBJECTIVES_PER_GRANULE = 20;
+
+/** Un objectif : identifiant stable (référencé par Exercise.settings.objectiveIds) et libellé. */
+export const learningObjectiveSchema = z.object({
+    id: z.string().trim().min(1, "Identifiant d'objectif manquant").max(64, "Identifiant d'objectif trop long"),
+    label: z.string().trim().min(1, "Le libellé de l'objectif est vide").max(300, "Le libellé de l'objectif ne peut pas dépasser 300 caractères"),
+});
+
+/** Objectifs d'une partie ou d'un chapitre : liste complète, identifiants uniques. */
+export const learningObjectivesSchema = z
+    .array(learningObjectiveSchema)
+    .max(MAX_OBJECTIVES_PER_GRANULE, `${MAX_OBJECTIVES_PER_GRANULE} objectifs au maximum`)
+    .refine((list) => new Set(list.map((o) => o.id)).size === list.length, "Deux objectifs ont le même identifiant");
+
 /**
- * Réglages d'un exercice : barème (points) et seuil de réussite propre (%), les autres clés
- * (isBlocking, maxAttempts…) restant libres.
+ * Réglages d'un exercice : barème (points), seuil de réussite propre (%), point d'étape
+ * (isBlocking) et objectifs évalués (objectiveIds) ; les autres clés (maxAttempts…) restent libres.
  */
 export const exerciseSettingsSchema = z.object({
     points: z.number().positive("Le barème doit être positif").max(1000, "Le barème ne peut pas dépasser 1000 points").optional(),
     passThreshold: z.number().int("Le seuil doit être un nombre entier").min(1, "Le seuil doit être d'au moins 1 %").max(100, "Le seuil ne peut pas dépasser 100 %").nullable().optional(),
+    isBlocking: z.boolean().optional(),
+    objectiveIds: z
+        .array(z.string().trim().min(1).max(64))
+        .max(MAX_OBJECTIVES_PER_GRANULE, `${MAX_OBJECTIVES_PER_GRANULE} objectifs au maximum par exercice`)
+        .transform((ids) => [...new Set(ids)])
+        .optional(),
 }).passthrough();
 
 export const createExerciseSchema = z.object({
@@ -456,3 +486,26 @@ export type CreateClassroomInput = z.infer<typeof createClassroomSchema>;
 export type UpdateClassroomInput = z.infer<typeof updateClassroomSchema>;
 export type EnrollClassroomInput = z.infer<typeof enrollClassroomSchema>;
 export type CreateExerciseInput = z.infer<typeof createExerciseSchema>;
+
+// ============================================================================
+// PRÉFÉRENCES DE L'UTILISATEUR (champ User.settings)
+// ============================================================================
+
+/**
+ * Langues prises en charge, identiques aux fichiers messages/*.json du front.
+ * Référence unique côté serveur : elle servira aussi pour rendre messages d'erreur,
+ * courriels et notifications dans la langue de l'utilisateur.
+ */
+export const SUPPORTED_LANGUAGES = ["fr", "en"] as const;
+export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
+
+/**
+ * Préférences de l'utilisateur.
+ * Seules les clés dont la valeur doit être contrôlée sont décrites ici ;
+ * les autres (theme, notifications, onboarding_state…) restent libres (passthrough).
+ */
+export const userSettingsSchema = z.object({
+    language: z
+        .enum(SUPPORTED_LANGUAGES, "Langue non prise en charge (valeurs possibles : fr, en)")
+        .optional(),
+}).passthrough();

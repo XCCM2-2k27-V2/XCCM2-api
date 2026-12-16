@@ -21,7 +21,8 @@ describe("checkEnv", () => {
             original[key] = process.env[key];
             delete process.env[key];
         });
-        process.env.NODE_ENV = "test";
+        // NODE_ENV est en lecture seule dans les types de Node ; on le fixe quand même pour le test
+        (process.env as Record<string, string | undefined>).NODE_ENV = "test";
         process.env.JWT_SECRET = "test-value";
         process.env.DATABASE_URL = "test-value";
         // Par défaut : MinIO (comme Docker local)
@@ -52,6 +53,14 @@ describe("checkEnv", () => {
         });
         const { checkEnv } = await import("@/lib/env-check");
         expect(() => checkEnv()).not.toThrow();
+    });
+
+    it("ignore les valeurs d'exemple de Supabase (.env.example non rempli)", async () => {
+        MINIO.forEach((key) => delete process.env[key]);
+        process.env.SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
+        process.env.SUPABASE_SERVICE_ROLE_KEY = "your-service-role-key";
+        const { checkEnv } = await import("@/lib/env-check");
+        expect(() => checkEnv()).toThrow(/Stockage non configuré/);
     });
 
     it("lance une erreur si JWT_SECRET manque", async () => {

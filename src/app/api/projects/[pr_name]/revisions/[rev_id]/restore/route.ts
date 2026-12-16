@@ -10,7 +10,9 @@
 
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { indexProjectSafe } from "@/lib/ai/retrieval";
 import { cacheService } from "@/services/cache-service";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 import {
     successResponse,
     errorResponse,
@@ -134,7 +136,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                     part_id: part.part_id,
                     part_title: part.part_title,
                     part_number: part.part_number,
-                    part_intro: part.part_intro ?? null,
+                    part_intro: part.part_intro ? sanitizeRichContent(part.part_intro) : null,
                     parent_pr: project.pr_id,
                     owner_id: userId,
                 },
@@ -146,7 +148,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                         chapter_id: chapter.chapter_id,
                         chapter_title: chapter.chapter_title,
                         chapter_number: chapter.chapter_number,
-                        chapter_intro: chapter.chapter_intro ?? null,
+                        chapter_intro: chapter.chapter_intro ? sanitizeRichContent(chapter.chapter_intro) : null,
                         parent_part: part.part_id,
                         owner_id: userId,
                     },
@@ -158,7 +160,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                             para_id: para.para_id,
                             para_name: para.para_name,
                             para_number: para.para_number,
-                            para_intro: para.para_intro ?? null,
+                            para_intro: para.para_intro ? sanitizeRichContent(para.para_intro) : null,
                             parent_chapter: chapter.chapter_id,
                             owner_id: userId,
                         },
@@ -170,7 +172,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                                 notion_id: notion.notion_id,
                                 notion_name: notion.notion_name,
                                 notion_number: notion.notion_number,
-                                notion_content: notion.notion_content,
+                                notion_content: sanitizeRichContent(notion.notion_content),
                                 parent_para: para.para_id,
                                 owner_id: userId,
                             },
@@ -193,8 +195,11 @@ export async function POST(request: NextRequest, context: RouteParams) {
             },
         });
 
-        // ── Étape 4 : Invalider le cache de structure ──
-        await cacheService.del(`project:structure:${pr_name}:${userId}`);
+        // 🔎 Réindexer le contenu restauré pour l'assistant IA
+        await indexProjectSafe(project.pr_id);
+
+        // ── Étape 4 : Les métadonnées restaurées figurent dans la liste des projets ──
+        await cacheService.invalidateProjectLists();
 
         console.log(`✅ Projet ${pr_name} restauré depuis la révision ${rev_id}`);
 
