@@ -295,6 +295,42 @@ describe("P6 — simulation du parcours étudiant", () => {
             polluted.length === 0 && reviews.length > 0);
     });
 
+    it("22. Élève inscrite dans deux classes qui partagent le cours : une copie, une classe", async () => {
+        // Seconde classe (autre enseignant) avec le même cours ; l'élève la rejoint ensuite
+        const d = db.current;
+        W.classB = d.insert("classroom", { name: "Terminale D", join_code: "DDD111", teacher_id: W.prof2, pass_threshold: 50 }).id;
+        d.insert("classroomProject", { classroom_id: W.classB, project_id: W.project, doc_id: W.doc });
+        d.insert("enrollment", { student_id: W.etu, classroom_id: W.classB, enrolled_at: new Date(Date.now() + 1000) });
+
+        const inA = await answer(W.etu, W.qroa, { text: "Faite dans la classe A" }, W.class);
+        const inferred = await answer(W.etu, W.qroa, { text: "Faite depuis la bibliothèque" });
+        const att = (id: string) => d.table("submissionReview").find((x: any) => x.submission_id === id)?.classroom_id;
+        const queueA = await call(getSubmissions, "GET", `/api/submissions?review=pending&classroom_id=${W.class}`, W.prof);
+        const queueB = await call(getSubmissions, "GET", `/api/submissions?review=pending&classroom_id=${W.classB}`, W.prof2);
+        const has = (q: any, id: string) => q.data.submissions.some((x: any) => x.id === id);
+        const crossGrade = await call(patchSubmission, "PATCH", "/api/submissions", W.prof, { submission_id: inferred.data.submission.id, score: 5 });
+        observe("Copie faite en classe A, puis copie sans classe (B rejointe en dernier)", "A → file de A seulement ; sans classe → B (la plus récente) seulement ; l'enseignant de A ne peut pas noter celle de B",
+            `copie A : rattachée=${att(inA.data.submission.id) === W.class ? "A" : "?"}, file A=${has(queueA, inA.data.submission.id)}, file B=${has(queueB, inA.data.submission.id)} ; copie sans classe : rattachée=${att(inferred.data.submission.id) === W.classB ? "B" : "?"}, file A=${has(queueA, inferred.data.submission.id)}, file B=${has(queueB, inferred.data.submission.id)} ; note par l'enseignant de A : ${crossGrade.status}`,
+            att(inA.data.submission.id) === W.class && has(queueA, inA.data.submission.id) && !has(queueB, inA.data.submission.id)
+            && att(inferred.data.submission.id) === W.classB && has(queueB, inferred.data.submission.id) && !has(queueA, inferred.data.submission.id)
+            && crossGrade.status === 403);
+        W.dupTarget = inA.data.submission.id;
+    });
+
+    it("23. Double validation (deux onglets) : une seule note enregistrée", async () => {
+        const before = db.current.table("notification").length;
+        const [a, b] = await Promise.all([
+            call(patchSubmission, "PATCH", "/api/submissions", W.prof, { submission_id: W.dupTarget, accept_ai: true }),
+            call(patchSubmission, "PATCH", "/api/submissions", W.prof, { submission_id: W.dupTarget, accept_ai: true }),
+        ]);
+        const again = await call(patchSubmission, "PATCH", "/api/submissions", W.prof, { submission_id: W.dupTarget, accept_ai: true });
+        const history = db.current.table("submissionReview").find((x: any) => x.submission_id === W.dupTarget).grade_history.length;
+        const notifs = db.current.table("notification").length - before;
+        observe("Deux validations simultanées, puis un clic de plus", "200 + 409, puis « inchangée » ; 1 entrée d'historique, 1 notification",
+            `${[a.status, b.status].sort().join(" + ")}, puis ${again.status} inchangée=${again.data?.unchanged} ; historique ${history}, notifications ${notifs}`,
+            [a.status, b.status].sort().join() === "200,409" && again.data?.unchanged === true && history === 1 && notifs === 1);
+    });
+
     it("20. Ancienne copie sans classe : rattachée à la classe par l'enseignant", async () => {
         const legacy = db.current.insert("submission", { student_id: W.etu, exercise_id: W.qroa, answers: { text: "ancienne" }, score: null, feedback: null }).id;
         const noClass = await call(patchSubmission, "PATCH", "/api/submissions", W.prof, { submission_id: legacy, score: 5 });
