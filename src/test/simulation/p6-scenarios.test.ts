@@ -155,6 +155,16 @@ describe("P6 — simulation du parcours étudiant", () => {
             r.data.result.status === "AUTO_GRADED" && r.data.result.score === 7);
     });
 
+    it("7b. Élève inscrit passant par le lecteur public : la classe est déduite", async () => {
+        ai.reply = '{"score": 6, "feedback": "Incomplet."}';
+        const r = await answer(W.etu, W.qroa, { text: "Réponse donnée depuis la bibliothèque" });
+        const rev = db.current.table("submissionReview").find((x: any) => x.submission_id === r.data.submission.id);
+        ai.reply = '{"score": 7, "feedback": "Bonne idée, il manque le glucose."}';
+        observe("QROA envoyée sans classroom_id par une élève inscrite", "en attente de l'enseignant de sa classe (pas de note IA directe)",
+            `${r.data.result.status}, note=${r.data.result.score}, correction rattachée à la classe=${rev?.classroom_id === W.class}`,
+            r.data.result.status === "PENDING_REVIEW" && r.data.result.score === null && rev?.classroom_id === W.class);
+    });
+
     it("8. Accès refusés pour l'étudiant", async () => {
         const notEnrolled = await answer(W.intrus, W.qro, { text: "x" }, W.class);
         const foreign = await answer(W.etu, W.foreign, { text: "x" }, W.class);
@@ -169,9 +179,9 @@ describe("P6 — simulation du parcours étudiant", () => {
         const list = r.data.submissions.map((s: any) => `${s.exercise.title} (IA : ${s.ai_score ?? "—"}) par ${s.student.firstname}`);
         W.toValidate = r.data.submissions.find((s: any) => s.exercise_id === W.qroa && s.ai_score === 7)?.id;
         W.noAi = r.data.submissions.find((s: any) => s.ai_score === null)?.id;
-        observe("File « À corriger » de la classe", "3 copies en attente, la plus ancienne d'abord",
+        observe("File « À corriger » de la classe", "4 copies en attente (dont celle du lecteur public), la plus ancienne d'abord",
             `${r.data.submissions.length} copies : ${list.join(" | ")}`,
-            r.status === 200 && r.data.submissions.length === 3 && !!W.toValidate);
+            r.status === 200 && r.data.submissions.length === 4 && !!W.toValidate);
     });
 
     it("10. L'enseignant valide la proposition de l'IA", async () => {
@@ -180,7 +190,7 @@ describe("P6 — simulation du parcours étudiant", () => {
         const queue = await call(getSubmissions, "GET", `/api/submissions?review=pending&classroom_id=${W.class}`, W.prof);
         observe("Validation de la note 7/10", "GRADED, 70 % ≥ seuil 60 % → réussi, étudiant prévenu, sort de la file",
             `${r.data.submission.status}, ${r.data.submission.score}/10, ${r.data.submission.percent} %, passed=${r.data.submission.passed}, notification « ${notif[0]?.message} », reste ${queue.data.submissions.length} copies`,
-            r.data.submission.status === "GRADED" && r.data.submission.passed === true && notif.length === 1 && queue.data.submissions.length === 2);
+            r.data.submission.status === "GRADED" && r.data.submission.passed === true && notif.length === 1 && queue.data.submissions.length === 3);
     });
 
     it("11. Copie sans proposition : l'enseignant met sa note", async () => {

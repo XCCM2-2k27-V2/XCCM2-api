@@ -21,6 +21,7 @@ const PRIMARY_KEY: Record<string, string> = {
 const RELATIONS: Record<string, Record<string, [string, string, string, boolean]>> = {
     submission: { exercise: ["exercise", "exercise_id", "id", false], student: ["user", "student_id", "user_id", false] },
     classroomProject: { project: ["project", "project_id", "pr_id", false] },
+    enrollment: { classroom: ["classroom", "classroom_id", "id", false] },
     project: { parts: ["part", "pr_id", "parent_pr", true] },
     part: { chapters: ["chapter", "part_id", "parent_part", true] },
     chapter: { paragraphs: ["paragraph", "chapter_id", "parent_chapter", true], part: ["part", "parent_part", "part_id", false] },
@@ -34,6 +35,7 @@ const DEFAULTS: Record<string, () => Row> = {
     notification: () => ({ created_at: new Date(), is_read: false }),
     exercise: () => ({ order: 0, settings: {}, project_id: null, part_id: null, chapter_id: null, para_id: null, notion_id: null }),
     learningActivity: () => ({ started_at: new Date(), last_seen: new Date(), duration_s: 0 }),
+    enrollment: () => ({ enrolled_at: new Date() }),
 };
 
 let counter = 0;
@@ -154,6 +156,12 @@ export class MemoryDb {
                 return this.shape(name, row, args);
             },
         });
-        return new Proxy({}, { get: (_t, prop: string) => model(prop) });
+        const client: any = new Proxy({}, {
+            get: (_t, prop: string) => prop === "$transaction"
+                // Transaction : interactive (fonction) ou lot d'opérations déjà lancées
+                ? async (arg: any) => (typeof arg === "function" ? arg(client) : Promise.all(arg))
+                : model(prop),
+        });
+        return client;
     }
 }
