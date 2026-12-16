@@ -9,6 +9,7 @@ import nodemailer from "nodemailer";
 import type { Transporter } from "nodemailer";
 import { type AppLocale, DEFAULT_LOCALE } from "@/lib/locale";
 import { emailMessages, escapeEmailHtml as esc, CONTACT_LINK_LABEL } from "@/lib/email-messages";
+import { FRONT_PAGES, frontUrl } from "@/lib/routes";
 
 /**
  * Configuration des emails
@@ -62,7 +63,7 @@ export async function sendNewsletterConfirmation(email: string, locale: AppLocal
     try {
         const transporter = getTransporter();
         const m = emailMessages(locale);
-        const contactUrl = `${process.env.FRONTEND_URL || process.env.NEXT_PUBLIC_BASE_URL}/contact`;
+        const contactUrl = frontUrl(FRONT_PAGES.contact);
 
         await transporter.sendMail({
             from: FROM_EMAIL,

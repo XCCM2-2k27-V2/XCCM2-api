@@ -2,6 +2,7 @@
 
 import React, { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { API_ROUTES, FRONT_PAGES, frontUrl } from '@/lib/routes';
 
 function ErrorContent() {
     const searchParams = useSearchParams();
@@ -47,7 +48,7 @@ function ErrorContent() {
 
                         <div className="flex flex-col gap-3 pt-4">
                             <a
-                                href={`${process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000'}/login`}
+                                href={frontUrl(FRONT_PAGES.login)}
                                 className="w-full h-12 rounded-xl bg-[#99334C] text-white font-bold hover:bg-[#7a283d] transition-all flex items-center justify-center gap-2 shadow-sm active:scale-[0.98]"
                             >
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -56,7 +57,7 @@ function ErrorContent() {
                                 Retour à l'application
                             </a>
                             <a
-                                href="/api/auth/signin"
+                                href={API_ROUTES.auth.nextAuth.signIn}
                                 className="text-xs font-semibold text-slate-400 hover:text-slate-600 transition-colors uppercase tracking-wider"
                             >
                                 Réessayer maintenant

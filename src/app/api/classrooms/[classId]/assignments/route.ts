@@ -100,6 +100,7 @@ import {
     forbiddenResponse,
     notFoundResponse,
 } from "@/utils/api-response";
+import { FRONT_PAGES, withQuery } from "@/lib/routes";
 
 // ─── GET /api/classrooms/[classId]/assignments ───────────────────────────────
 export async function GET(
@@ -206,7 +207,7 @@ export async function POST(
             user_id: e.student_id,
             type: "NEW_ASSIGNMENT",
             message: `Nouveau devoir dans "${classroom.name}" : ${title}`,
-            link: `/classrooms/${classId}?tab=assignments`,
+            link: withQuery(FRONT_PAGES.classroom(classId), "tab=assignments"),
         }));
 
         if (notificationData.length > 0) {

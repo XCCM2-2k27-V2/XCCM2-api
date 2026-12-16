@@ -7,6 +7,7 @@
 
 import SwaggerUI from "swagger-ui-react";
 import "swagger-ui-react/swagger-ui.css";
+import { API_ROUTES } from "@/lib/routes";
 
 /**
  * Composant de la page de documentation Swagger
@@ -32,7 +33,7 @@ export default function DocsPage() {
                     </div>
                 </div>
                 <div className="bg-white rounded-lg shadow-lg overflow-hidden">
-                    <SwaggerUI url="/api/docs" />
+                    <SwaggerUI url={API_ROUTES.docs} />
                 </div>
             </div>
         </div>

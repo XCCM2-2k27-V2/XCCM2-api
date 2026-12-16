@@ -58,6 +58,7 @@ import {
     errorResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { FRONT_PAGES } from "@/lib/routes";
 
 async function notifyMarketplaceSeller(
     sellerId: string,
@@ -87,7 +88,7 @@ async function notifyMarketplaceSeller(
             user_id: sellerId,
             type: "MARKETPLACE_DOWNLOAD",
             message,
-            link: "/marketplace",
+            link: FRONT_PAGES.marketplace,
         },
     });
 }
