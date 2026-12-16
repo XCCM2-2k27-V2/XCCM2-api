@@ -84,4 +84,15 @@ describe("POST /api/upload", () => {
         const res = await POST(req);
         expect(res.status).toBe(400);
     });
+
+    it("renvoie une erreur lisible si le corps multipart est illisible", async () => {
+        const req = {
+            headers: new Headers({ "x-user-id": "u1" }),
+            formData: vi.fn().mockRejectedValue(new Error("Failed to parse body as FormData.")),
+        } as any;
+        const res = await POST(req);
+        const body = await res.json();
+        expect(res.status).toBe(400);
+        expect(body.message).toMatch(/illisible|interrompue/i);
+    });
 });

@@ -107,7 +107,20 @@ export async function POST(request: NextRequest) {
             return errorResponse("Limite d'upload atteinte. Réessayez dans 1 heure.", undefined, 429);
         }
 
-        const formData = await request.formData();
+        let formData: FormData;
+        try {
+            formData = await request.formData();
+        } catch (error) {
+            // Corps multipart tronqué / interrompu : renvoyer une erreur lisible
+            // plutôt qu'un 500 générique qui masque la cause.
+            console.error("Upload multipart illisible:", error);
+            return errorResponse(
+                "Fichier illisible ou requête interrompue. Vérifiez la taille du fichier et réessayez.",
+                error instanceof Error ? error.message : undefined,
+                400
+            );
+        }
+
         const file = formData.get("file") as File | null;
 
         if (!file) return errorResponse("Aucun fichier fourni");
