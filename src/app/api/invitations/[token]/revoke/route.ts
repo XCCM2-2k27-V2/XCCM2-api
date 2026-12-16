@@ -23,6 +23,7 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { cacheService } from "@/services/cache-service";
+import { notifySynapseAccessRevoked } from "@/lib/synapse-notify";
 import {
     successResponse,
     errorResponse,
@@ -53,7 +54,7 @@ export async function DELETE(
         }
 
         // Vérifier que c'est le créateur du projet qui essaie de révoquer
-        if (invitation.host_id !== userId) {
+        if (invitation.host_id !== userId && invitation.project.owner_id !== userId) {
             return errorResponse(
                 "Vous n'êtes pas autorisé à révoquer cette invitation",
                 undefined,
@@ -61,26 +62,21 @@ export async function DELETE(
             );
         }
 
-        // Note: On autorise désormais la révocation même si acceptée (pour supprimer un collaborateur)
-        if (invitation.invitation_state === "Rejected") {
-            return errorResponse(
-                "Cette invitation a déjà été déclinée",
-                undefined,
-                400
-            );
-        }
+        // Révocation possible quel que soit l'état : en attente (annuler), acceptée
+        // (retirer un collaborateur) ou refusée (nettoyer la liste).
 
         // Supprimer l'invitation
         await prisma.invitation.delete({
             where: { id: invitation.id },
         });
-        await cacheService.del(`projects:user:${invitation.guest_id}`);
 
-        // Les listes de projets de l'hôte et de l'invité ont changé : on vide leur cache
-        await Promise.all([
-            cacheService.del(`projects:user:${invitation.host_id}`),
-            cacheService.del(`projects:user:${invitation.guest_id}`),
-        ]);
+        // Les listes de projets de tous les membres affichent les collaborateurs : on les vide toutes
+        await cacheService.invalidateProjectLists();
+
+        // Un collaborateur retiré ne doit plus pouvoir éditer en direct (connexion Synapse fermée)
+        if (invitation.invitation_state === "Accepted") {
+            await notifySynapseAccessRevoked(invitation.guest_id);
+        }
 
         return successResponse(
             "Invitation révoquée avec succès",

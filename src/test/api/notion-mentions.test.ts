@@ -54,7 +54,10 @@ const NOTION = { notion_id: NOTION_ID, notion_name: "Pile", notion_number: 1, pa
 /** La notion NOTION_ID existe et appartient au projet `projectId`. */
 function givenNotion(projectId = PROJECT.pr_id) {
     mockPrisma.notion.findUnique.mockImplementation(({ where }: { where: { notion_id?: string } }) =>
-        Promise.resolve(where.notion_id === NOTION_ID ? NOTION : null));
+        // Remontée notion → projet (historique, index) : paragraph.chapter.part.parent_pr
+        Promise.resolve(where.notion_id === NOTION_ID
+            ? { ...NOTION, paragraph: { chapter: { part: { parent_pr: projectId } } } }
+            : null));
     // Recherche par identifiant (findGranuleById) : rien ; remontée vers le projet (select) : la chaîne
     mockPrisma.paragraph.findUnique.mockImplementation(({ select }: { select?: object }) =>
         Promise.resolve(select ? { chapter: { part: { parent_pr: projectId } } } : null));

@@ -23,8 +23,28 @@ function xccm_supports($feature) {
 
 // ── Callbacks CRUD obligatoires ─────────────────────────────────────────────
 
+/**
+ * Module 9 : applique le projet choisi dans la liste et l'enseignant propriétaire.
+ */
+function xccm_prepare_instance_data($data) {
+    global $USER;
+    if (!empty($data->project_choice) && $data->project_choice !== '__new__') {
+        $data->project_name = $data->project_choice;
+    }
+    $data->project_name = trim((string) $data->project_name);
+    if (empty($data->student_access)) {
+        $data->student_access = 'viewer';
+    }
+    if (empty($data->owner_email)) {
+        $data->owner_email = $USER->email;
+    }
+    unset($data->project_choice);
+    return $data;
+}
+
 function xccm_add_instance($data, $mform = null) {
     global $DB;
+    $data = xccm_prepare_instance_data($data);
     $data->timecreated  = time();
     $data->timemodified = time();
     return $DB->insert_record('xccm', $data);
@@ -32,6 +52,10 @@ function xccm_add_instance($data, $mform = null) {
 
 function xccm_update_instance($data, $mform = null) {
     global $DB;
+    $existing = $DB->get_record('xccm', ['id' => $data->instance], 'owner_email');
+    // Le propriétaire reste l'enseignant qui a créé l'activité
+    $data->owner_email = $existing && !empty($existing->owner_email) ? $existing->owner_email : '';
+    $data = xccm_prepare_instance_data($data);
     $data->timemodified = time();
     $data->id           = $data->instance;
     return $DB->update_record('xccm', $data);
@@ -77,6 +101,7 @@ function xccm_print_recent_mod_activity($activity, $courseid, $detail, $modnames
  * @return string|false JWT ou false en cas d'échec
  */
 function xccm_get_auth_token($baseurl, $apisecret, $user) {
+    global $CFG;
     $endpoint = rtrim($baseurl, '/') . '/api/auth/external';
 
     $payload = json_encode([
@@ -86,6 +111,7 @@ function xccm_get_auth_token($baseurl, $apisecret, $user) {
         'lastname'    => $user->lastname,
         'source'      => 'moodle',
         'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot, // identité = site Moodle + id utilisateur (pas le seul e-mail)
     ]);
 
     $ch = curl_init($endpoint);
@@ -122,6 +148,106 @@ function xccm_get_auth_token($baseurl, $apisecret, $user) {
     }
 
     return false;
+}
+
+/**
+ * Appel JSON POST vers l'API XCCM2.
+ *
+ * @return array|false réponse décodée ou false
+ */
+function xccm_api_post($baseurl, $path, array $payload, &$errorbody = null) {
+    $endpoint = rtrim($baseurl, '/') . $path;
+    $ch = curl_init($endpoint);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => json_encode($payload),
+        CURLOPT_HTTPHEADER     => ['Content-Type: application/json', 'Accept: application/json'],
+        CURLOPT_TIMEOUT        => 15,
+        CURLOPT_SSL_VERIFYPEER => true,
+    ]);
+    $response = curl_exec($ch);
+    $httpcode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpcode !== 200 || !$response) {
+        debugging("xccm_api_post: HTTP $httpcode vers $endpoint — body: " . substr((string) $response, 0, 200), DEBUG_DEVELOPER);
+        $decoded = $response ? json_decode($response, true) : null;
+        $errorbody = is_array($decoded) ? $decoded : null;
+        return false;
+    }
+    $data = json_decode($response, true);
+    return is_array($data) ? $data : false;
+}
+
+/**
+ * Module 9 : ouvre l'activité pour un utilisateur.
+ * XCCM2 retrouve le compte par l'identité Moodle (site + id utilisateur), et garde lui-même
+ * le lien activité → projet : au premier lancement (par l'enseignant en mode collaboratif,
+ * par chaque étudiant en mode individuel), le projet nommé ici est associé à l'activité ;
+ * ensuite, le nom envoyé n'est plus utilisé pour choisir le projet.
+ *
+ * @param string $access editor|commentator|viewer (étudiants, mode collaboratif)
+ * @return array{token:string, view:string, project_name:string, role:string}|array{error:string, link_url:?string}
+ */
+function xccm_launch($baseurl, $apisecret, $user, $projectname, $activityid, $mode, $access, $isteacher) {
+    global $CFG;
+    $error = null;
+    $data = xccm_api_post($baseurl, '/api/auth/external', [
+        'api_secret'  => $apisecret,
+        'email'       => $user->email,
+        'firstname'   => $user->firstname,
+        'lastname'    => $user->lastname,
+        'source'      => 'moodle',
+        'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot,
+        'project'     => [
+            'name'        => $projectname,
+            'activity_id' => (string) $activityid,
+            'mode'        => $mode === 'individual' ? 'individual' : 'collaborative',
+            'access'      => $access,
+            'is_teacher'  => (bool) $isteacher,
+        ],
+    ], $error);
+    if (!$data || empty($data['data']['token'])) {
+        return [
+            'error'    => is_array($error) && !empty($error['message']) ? (string) $error['message'] : '',
+            'link_url' => is_array($error) && !empty($error['data']['link_url']) ? (string) $error['data']['link_url'] : null,
+        ];
+    }
+    $project = $data['data']['project'] ?? [];
+    return [
+        'token'        => $data['data']['token'],
+        'view'         => (($project['view'] ?? 'editor') === 'reader') ? 'reader' : 'editor',
+        'project_name' => $project['name'] ?? $projectname,
+        'role'         => $project['role'] ?? 'EDITOR',
+    ];
+}
+
+/**
+ * Module 9 : liste les projets XCCM2 de l'enseignant (formulaire d'activité).
+ *
+ * @return string[] noms de projets
+ */
+function xccm_list_teacher_projects($baseurl, $apisecret, $user) {
+    global $CFG;
+    // Projets du compte XCCM2 lié à cette identité Moodle (jamais d'après le seul e-mail)
+    $data = xccm_api_post($baseurl, '/api/auth/external/projects', [
+        'api_secret'  => $apisecret,
+        'external_id' => (string) $user->id,
+        'platform'    => $CFG->wwwroot,
+        'source'      => 'moodle',
+    ]);
+    if (!$data || empty($data['data']['projects']) || !is_array($data['data']['projects'])) {
+        return [];
+    }
+    $names = [];
+    foreach ($data['data']['projects'] as $project) {
+        if (!empty($project['name'])) {
+            $names[] = (string) $project['name'];
+        }
+    }
+    return $names;
 }
 
 /**

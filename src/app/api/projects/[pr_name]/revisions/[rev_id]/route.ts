@@ -78,6 +78,11 @@ import {
     notFoundResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { z } from "zod";
+
+const renameSchema = z.object({
+    label: z.string().trim().max(100).nullable(),
+});
 
 type RouteParams = {
     params: Promise<{ pr_name: string; rev_id: string }>;
@@ -144,5 +149,48 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
         return successResponse("Révision supprimée avec succès");
     } catch (error) {
         return serverErrorResponse("Erreur lors de la suppression", error instanceof Error ? error.message : undefined);
+    }
+}
+
+/**
+ * PATCH /api/projects/:pr_name/revisions/:rev_id
+ * Module 8 : renommer une version (propriétaire ou éditeur).
+ */
+export async function PATCH(request: NextRequest, context: RouteParams) {
+    try {
+        const userId = request.headers.get("x-user-id");
+        if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
+
+        const { pr_name: encodedName, rev_id } = await context.params;
+        const pr_name = decodeURIComponent(encodedName);
+
+        const parsed = renameSchema.safeParse(await request.json().catch(() => ({})));
+        if (!parsed.success) return errorResponse("Données invalides", JSON.stringify(parsed.error.format()), 400);
+
+        const project = await prisma.project.findFirst({
+            where: {
+                pr_name,
+                OR: [
+                    { owner_id: userId },
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } },
+                ],
+            },
+        });
+        if (!project) return notFoundResponse("Projet non trouvé ou accès refusé");
+
+        const revision = await prisma.projectRevision.findFirst({
+            where: { id: rev_id, project_id: project.pr_id },
+        });
+        if (!revision) return notFoundResponse("Révision non trouvée");
+
+        const updated = await prisma.projectRevision.update({
+            where: { id: rev_id },
+            data: { label: parsed.data.label || null },
+            select: { id: true, label: true, created_at: true },
+        });
+
+        return successResponse("Version renommée", { revision: updated });
+    } catch (error) {
+        return serverErrorResponse("Erreur lors du renommage", error instanceof Error ? error.message : undefined);
     }
 }

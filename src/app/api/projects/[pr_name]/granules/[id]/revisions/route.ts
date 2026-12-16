@@ -49,7 +49,11 @@ export async function GET(request: NextRequest, context: RouteParams) {
                 notion_id: notionId,
                 paragraph: { chapter: { part: { parent_pr: project.pr_id } } },
             },
-            select: { notion_id: true },
+            select: {
+                notion_id: true,
+                // Auteur d'origine : le texte antérieur au premier historique conservé lui est attribué
+                owner: { select: { user_id: true, firstname: true, lastname: true, profile_picture: true } },
+            },
         });
         if (!notion) return notFoundResponse("Notion non trouvée");
 
@@ -66,7 +70,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
             },
         });
 
-        return successResponse("Historique récupéré", { revisions });
+        return successResponse("Historique récupéré", { revisions, creator: notion.owner });
     } catch (err) {
         console.error("[granule/revisions GET]", err);
         return serverErrorResponse("Erreur serveur");
@@ -98,7 +102,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                 pr_name,
                 OR: [
                     { owner_id: userId },
-                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } },
+                    { invitations: { some: { guest_id: userId, invitation_state: "Accepted", role: "EDITOR" } } },
                 ],
             },
         });

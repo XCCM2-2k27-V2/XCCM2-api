@@ -10,15 +10,16 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { verifyToken, extractTokenFromHeader } from "@/lib/jwt-edge";
+import { API_PREFIXES, API_ROUTES } from "@/lib/routes";
 
 /**
  * Routes publiques dont les réponses GET peuvent être mises en cache par le CDN
  */
 const CACHEABLE_PUBLIC_ROUTES: string[] = [
-    "/api/marketplace",
-    "/api/community/feed",
-    "/api/creators/top",
-    "/api/documents",
+    API_ROUTES.marketplace.list,
+    API_ROUTES.communityFeed,
+    API_ROUTES.creatorsTop,
+    API_ROUTES.documents.list,
 ];
 
 /**
@@ -201,38 +202,37 @@ function getCorsHeaders(request: NextRequest) {
  * Routes publiques accessibles sans authentification
  */
 const PUBLIC_ROUTES: string[] = [
-    // Auth routes (excluding /api/auth/me which requires protection)
-    "/api/auth/login",
-    "/api/auth/register",
-    "/api/auth/external",          // Plugin Moodle / LMS (auth via PLUGIN_API_SECRET)
-    "/api/auth/oauth",             // Covers all oauth sub-routes
-    "/api/auth/callback",          // Covers all callback sub-routes
-    "/api/auth/signin",            // NextAuth sign in routes (Google, Microsoft, etc.)
-    "/api/auth/error",             // NextAuth error page
-    "/api/auth/session",           // NextAuth session endpoint
-    "/api/auth/bridge",            // Bridge to convert Session to JWT/Token
-    "/api/auth/session-token",     // Bridge endpoint to convert NextAuth session to JWT
-    "/api/auth/providers",         // NextAuth providers list
-    "/api/auth/csrf",              // NextAuth CSRF token
-    "/api/auth/signout",           // NextAuth sign out
-    "/api/auth/refresh",           // Refresh token (valide le token en interne)
-    "/api/auth/forgot-password",   // Reset MDP (pas de JWT)
-    "/api/auth/reset-password",
+    // Auth (sauf API_ROUTES.auth.me, qui exige un jeton)
+    API_ROUTES.auth.login,
+    API_ROUTES.auth.register,
+    API_ROUTES.auth.external,              // Plugin Moodle / LMS (auth via PLUGIN_API_SECRET) + /projects
+    API_PREFIXES.lti,                      // Module 9 : LTI 1.3 (login OIDC, launch signé, JWKS)
+    API_ROUTES.auth.nextAuth.callback,     // Retours des fournisseurs OAuth
+    API_ROUTES.auth.nextAuth.signIn,
+    API_ROUTES.auth.nextAuth.error,
+    API_ROUTES.auth.nextAuth.session,
+    API_ROUTES.auth.bridge,                // Session NextAuth → JWT
+    API_ROUTES.auth.sessionToken,
+    API_ROUTES.auth.nextAuth.providers,
+    API_ROUTES.auth.nextAuth.csrf,
+    API_ROUTES.auth.nextAuth.signOut,
+    API_ROUTES.auth.refresh,               // Valide le jeton en interne
+    API_ROUTES.auth.forgotPassword,        // Réinitialisation du mot de passe (pas de JWT)
+    API_ROUTES.auth.resetPassword,
 
-    // Other public routes
-    "/auth",
-    "/api/health",
-    "/api/cron/",                  // Tâches planifiées (auth via CRON_SECRET dans la route)
-    "/api/docs",
-    "/docs",
-    "/api/documents",           // Bibliothèque publique (GET liste + GET par ID)
-    "/api/invitations/",        // Consultation invitation par token (GET)
-    // /api/users/ retiré des routes publiques — protégé par JWT + vérification admin dans la route
-    "/api/creators/top",        // Top créateurs
-    "/api/community/feed",      // Flux communautaire
-    "/api/contact",
-    "/api/newsletter/subscribe",
-
+    // Autres routes publiques
+    API_PREFIXES.authPages,
+    API_ROUTES.health,
+    API_PREFIXES.cron,                     // Tâches planifiées (auth via CRON_SECRET dans la route)
+    API_ROUTES.docs,
+    API_PREFIXES.docsPage,
+    API_ROUTES.documents.list,             // Bibliothèque publique (GET liste + GET par ID)
+    API_PREFIXES.invitations,              // Consultation d'une invitation par jeton (GET)
+    // /api/users/ n'est pas public : protégé par JWT + vérification admin dans la route
+    API_ROUTES.creatorsTop,
+    API_ROUTES.communityFeed,
+    API_ROUTES.contact,
+    API_ROUTES.newsletterSubscribe,
 ];
 
 /**
@@ -244,7 +244,7 @@ export async function middleware(request: NextRequest) {
     const { pathname } = request.nextUrl;
 
     const corsHeaders = getCorsHeaders(request);
-    const isSwaggerPage = pathname === "/docs";
+    const isSwaggerPage = pathname === API_PREFIXES.docsPage;
 
     /**
      * 1️⃣ Gestion des requêtes OPTIONS (CORS preflight)
@@ -264,7 +264,7 @@ export async function middleware(request: NextRequest) {
     if (
         pathname.startsWith("/_next") ||
         pathname.startsWith("/static") ||
-        (pathname.includes(".") && !pathname.startsWith("/api/"))
+        (pathname.includes(".") && !pathname.startsWith(API_PREFIXES.api))
     ) {
         return NextResponse.next();
     }
@@ -285,7 +285,7 @@ export async function middleware(request: NextRequest) {
      * Sauf les actions spécifiques sur les invitations qui nécessitent un userId (accept, decline, revoke)
      */
     const isPublicRoute = PUBLIC_ROUTES.some((route: string) => pathname.startsWith(route));
-    const isInvitationAction = pathname.startsWith("/api/invitations/") &&
+    const isInvitationAction = pathname.startsWith(API_PREFIXES.invitations) &&
         (pathname.includes("/accept") ||
             pathname.includes("/decline") ||
             pathname.includes("/revoke"));
@@ -302,7 +302,7 @@ export async function middleware(request: NextRequest) {
     /**
      * 5️⃣ Protection des routes API avec JWT
      */
-    if (pathname.startsWith("/api/")) {
+    if (pathname.startsWith(API_PREFIXES.api)) {
         const authHeader = request.headers.get("Authorization");
         const token = extractTokenFromHeader(authHeader);
 

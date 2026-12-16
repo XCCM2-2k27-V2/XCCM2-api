@@ -27,4 +27,14 @@ $capabilities = [
             'manager'        => CAP_ALLOW,
         ],
     ],
+
+    // Module 9 : ouvrir l'éditeur (enseignants) — sinon l'étudiant obtient le lecteur intégré
+    'mod/xccm:edit' => [
+        'captype'      => 'write',
+        'contextlevel' => CONTEXT_MODULE,
+        'archetypes'   => [
+            'editingteacher' => CAP_ALLOW,
+            'manager'        => CAP_ALLOW,
+        ],
+    ],
 ];
