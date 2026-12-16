@@ -15,7 +15,6 @@ const { mockPrisma, mockLinks } = vi.hoisted(() => ({
         granuleRevision: { findFirst: vi.fn(), create: vi.fn(), count: vi.fn() },
     },
     mockLinks: {
-        syncNotionLinks: vi.fn(),
         getNotionMentions: vi.fn(),
         notionIdsUnderGranule: vi.fn(),
         findMentionsBrokenByDeletion: vi.fn(),
@@ -80,7 +79,6 @@ beforeEach(() => {
     mockPrisma.granuleRevision.create.mockResolvedValue({});
     mockPrisma.granuleRevision.count.mockResolvedValue(1);
     mockCache.get.mockResolvedValue(null);
-    mockLinks.syncNotionLinks.mockResolvedValue(undefined);
     mockLinks.notionIdsUnderGranule.mockResolvedValue([NOTION_ID]);
     mockLinks.findMentionsBrokenByDeletion.mockResolvedValue([]);
     mockTrash.moveToTrash.mockResolvedValue(undefined);
@@ -131,32 +129,39 @@ describe("GET /granules/[id] — mentions d'une notion", () => {
     });
 });
 
-describe("PATCH /granules/[id] — synchronisation des liens", () => {
+describe("PATCH /granules/[id] — contenu d'une notion", () => {
     beforeEach(() => {
         givenNotion();
         mockPrisma.notion.update.mockResolvedValue({ ...NOTION, notion_content: "<p>après</p>" });
     });
 
-    it("resynchronise les liens avec le nouveau contenu, dans le projet de la notion", async () => {
-        const res = await PATCH(request("PATCH", { notion_content: "<p>après</p>" }), params());
+    it("enregistre le contenu avec ses mentions, qui en sont la seule trace, et une révision", async () => {
+        const content = `<p>Voir <a data-type="notion-mention" data-reference-id="${OTHER_ID}"`
+            + ` href="#${OTHER_ID}" class="notion-mention-link">File</a></p>`;
+
+        const res = await PATCH(request("PATCH", { notion_content: content }), params());
 
         expect(res.status).toBe(200);
-        expect(mockLinks.syncNotionLinks).toHaveBeenCalledWith(NOTION_ID, PROJECT.pr_id, "<p>après</p>");
+        const saved = mockPrisma.notion.update.mock.calls[0][0];
+        expect(saved.where).toEqual({ notion_id: NOTION_ID });
+        expect(saved.data.notion_content).toContain('data-type="notion-mention"');
+        expect(saved.data.notion_content).toContain(`data-reference-id="${OTHER_ID}"`);
+        expect(mockPrisma.granuleRevision.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({
+                notion_id: NOTION_ID, author_id: USER,
+                content_before: "<p>avant</p>", content_after: saved.data.notion_content,
+            }),
+        });
     });
 
-    it("n'y touche pas quand seul le nom change", async () => {
-        await PATCH(request("PATCH", { notion_name: "Nouveau nom" }), params());
-        expect(mockLinks.syncNotionLinks).not.toHaveBeenCalled();
-    });
-
-    it("enregistre le contenu même si la synchronisation des liens échoue", async () => {
-        mockLinks.syncNotionLinks.mockRejectedValue(new Error("base indisponible"));
-        vi.spyOn(console, "error").mockImplementation(() => {});
-
-        const res = await PATCH(request("PATCH", { notion_content: "<p>après</p>" }), params());
+    it("ne crée pas de révision quand seul le nom change", async () => {
+        const res = await PATCH(request("PATCH", { notion_name: "Nouveau nom" }), params());
 
         expect(res.status).toBe(200);
-        expect(mockPrisma.notion.update).toHaveBeenCalled();
+        expect(mockPrisma.notion.update).toHaveBeenCalledWith(expect.objectContaining({
+            data: { notion_name: "Nouveau nom" },
+        }));
+        expect(mockPrisma.granuleRevision.create).not.toHaveBeenCalled();
     });
 });
 

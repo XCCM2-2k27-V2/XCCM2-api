@@ -24,7 +24,6 @@ const { mockPrisma } = vi.hoisted(() => ({
 
 vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
 vi.mock("@/lib/notion-links", () => ({
-    syncNotionLinks: vi.fn(),
     getNotionMentions: vi.fn().mockResolvedValue({ mentions: [], mentioned_by: [] }),
     notionIdsUnderGranule: vi.fn().mockResolvedValue([]),
     findMentionsBrokenByDeletion: vi.fn().mockResolvedValue([]),

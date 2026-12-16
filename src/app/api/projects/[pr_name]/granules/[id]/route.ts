@@ -4,10 +4,9 @@
  * 
  * Avantage: Immunisé aux renommages car l'UUID est stable.
  *
- * Graphe de connaissances : GET renvoie les mentions d'une notion, PATCH
- * resynchronise ses liens à l'enregistrement du contenu, DELETE signale les
- * mentions que la suppression rend rompues et garde une copie de l'élément dans la
- * corbeille, POST le restaure depuis cette copie (annulation) : identifiants,
+ * Graphe de connaissances : GET renvoie les mentions d'une notion, DELETE signale
+ * les mentions que la suppression rend rompues et garde une copie de l'élément dans
+ * la corbeille, POST le restaure depuis cette copie (annulation) : identifiants,
  * auteurs, document collaboratif et révisions reviennent, et les mentions vers
  * lui redeviennent valides.
  */
@@ -46,7 +45,6 @@ import {
 } from "@/lib/ydoc-seed";
 import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 import {
-    syncNotionLinks,
     getNotionMentions,
     notionIdsUnderGranule,
     findMentionsBrokenByDeletion,
@@ -399,12 +397,6 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
                 await indexNotionSafe(id);
 
                 if (newContent !== undefined) {
-                    // Le contenu est enregistré : un échec ici ne doit pas faire échouer la sauvegarde
-                    try {
-                        await syncNotionLinks(id, project.pr_id, newContent);
-                    } catch (err) {
-                        console.error("[granule/PATCH] Liens de mention non synchronisés :", err);
-                    }
 
                     // Historique (Module 8) : avant → après, attribué à l'auteur ; les sauvegardes
                     // rapprochées d'un même auteur sont regroupées (voir lib/granule-history).
@@ -628,18 +620,6 @@ const partData = (p: PartTree, ownerFor: OwnerFor) => ({
     owner: ownedBy(ownerFor(p.owner_id)), chapters: { create: p.chapters.map((c) => chapterData(c, ownerFor)) },
 });
 
-/** Notions contenues dans le granule restauré (pour reconstruire l'index des mentions). */
-function notionsInTree(req: RestoreRequest): NotionTree[] {
-    const ofParagraph = (p: ParagraphTree) => p.notions;
-    const ofChapter = (c: ChapterTree) => c.paragraphs.flatMap(ofParagraph);
-    switch (req.type) {
-        case "part": return req.granule.chapters.flatMap(ofChapter);
-        case "chapter": return ofChapter(req.granule);
-        case "paragraph": return ofParagraph(req.granule);
-        case "notion": return [req.granule];
-    }
-}
-
 /**
  * Identifiants de tout ce que la restauration recrée (le granule et sa descendance),
  * en minuscules : MongoDB ne distingue pas la casse d'un ObjectId.
@@ -846,8 +826,8 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     const restore = parsed.data;
     const plan = restorePlan(restore);
 
-    const projectId = await accessibleParentProject(restore.type, plan.parentId, [project.pr_id]);
-    if (!projectId) return notFoundResponse("Élément parent non trouvé");
+    const parentProjectId = await accessibleParentProject(restore.type, plan.parentId, [project.pr_id]);
+    if (!parentProjectId) return notFoundResponse("Élément parent non trouvé");
 
     // Une copie lue en base n'a pas de doublon ; vérifié quand même avant d'écrire
     const ids = idsInTree(restore);
@@ -887,15 +867,8 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     await removeFromTrash(id).catch((err) =>
         console.error("[granules/POST] Copie non retirée de la corbeille :", err));
 
-    // Les mentions vers le granule redeviennent valides d'elles-mêmes (la cible n'est
-    // pas une relation) ; celles qu'il contient sont réindexées.
-    for (const notion of notionsInTree(restore)) {
-        try {
-            await syncNotionLinks(notion.notion_id, projectId, notion.notion_content);
-        } catch (err) {
-            console.error("[granules/POST] Liens de mention non synchronisés :", err);
-        }
-    }
+    // Rien à faire pour les mentions : lues dans le contenu des notions, elles
+    // redeviennent valides dès que l'élément, recréé avec ses identifiants, existe.
 
     await realtimeService.broadcastStructureChange(pr_name, 'STRUCTURE_CHANGED', {
         type: restore.type, action: 'restored', id

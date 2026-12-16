@@ -2,11 +2,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const { mockPrisma } = vi.hoisted(() => ({
     mockPrisma: {
-        notionLink: {
-            findMany: vi.fn(),
-            deleteMany: vi.fn(),
-            createMany: vi.fn(),
-        },
         notion: {
             findMany: vi.fn(),
         },
@@ -17,7 +12,6 @@ vi.mock("@/lib/prisma", () => ({ default: mockPrisma }));
 
 import {
     extractMentionedNotionIds,
-    syncNotionLinks,
     getNotionMentions,
     notionIdsUnderGranule,
     findMentionsBrokenByDeletion,
@@ -36,9 +30,6 @@ const mention = (id: string, label = "Notion") =>
 
 beforeEach(() => {
     vi.clearAllMocks();
-    mockPrisma.notionLink.findMany.mockResolvedValue([]);
-    mockPrisma.notionLink.deleteMany.mockResolvedValue({ count: 0 });
-    mockPrisma.notionLink.createMany.mockResolvedValue({ count: 0 });
     mockPrisma.notion.findMany.mockResolvedValue([]);
 });
 
@@ -70,46 +61,6 @@ describe("extractMentionedNotionIds", () => {
     });
 });
 
-describe("syncNotionLinks", () => {
-    it("crée les liens nouveaux et supprime ceux qui ont disparu du texte", async () => {
-        mockPrisma.notionLink.findMany.mockResolvedValue([
-            { link_id: "l-a", target_id: A }, // toujours mentionnée
-            { link_id: "l-c", target_id: C }, // retirée du texte
-        ]);
-
-        await syncNotionLinks(SRC, PROJECT, `<p>${mention(A)} ${mention(B)}</p>`);
-
-        expect(mockPrisma.notionLink.deleteMany).toHaveBeenCalledWith({ where: { link_id: { in: ["l-c"] } } });
-        expect(mockPrisma.notionLink.createMany).toHaveBeenCalledWith({
-            data: [{ source_id: SRC, target_id: B, project_id: PROJECT }],
-        });
-    });
-
-    it("ne touche à rien quand les liens sont déjà à jour", async () => {
-        mockPrisma.notionLink.findMany.mockResolvedValue([{ link_id: "l-a", target_id: A }]);
-
-        await syncNotionLinks(SRC, PROJECT, mention(A));
-
-        expect(mockPrisma.notionLink.deleteMany).not.toHaveBeenCalled();
-        expect(mockPrisma.notionLink.createMany).not.toHaveBeenCalled();
-    });
-
-    it("ignore une notion qui se mentionne elle-même", async () => {
-        await syncNotionLinks(SRC, PROJECT, mention(SRC));
-        expect(mockPrisma.notionLink.createMany).not.toHaveBeenCalled();
-    });
-
-    it("tolère un lien créé en même temps par un autre enregistrement", async () => {
-        mockPrisma.notionLink.createMany.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
-        await expect(syncNotionLinks(SRC, PROJECT, mention(A))).resolves.toBeUndefined();
-    });
-
-    it("laisse remonter les autres erreurs", async () => {
-        mockPrisma.notionLink.createMany.mockRejectedValue(new Error("base indisponible"));
-        await expect(syncNotionLinks(SRC, PROJECT, mention(A))).rejects.toThrow("base indisponible");
-    });
-});
-
 /** Notions du projet telles que la base les renvoie (le contenu fait foi). */
 const notion = (notion_id: string, notion_name: string, notion_content = "<p></p>") =>
     ({ notion_id, notion_name, notion_content });
@@ -131,8 +82,6 @@ describe("getNotionMentions", () => {
             ],
             mentioned_by: [{ notion_id: C, notion_name: "Pile" }],
         });
-        // L'index NotionLink n'est plus lu : il pouvait être en retard sur le contenu
-        expect(mockPrisma.notionLink.findMany).not.toHaveBeenCalled();
     });
 
     it("ne lit que les notions du projet", async () => {
@@ -175,7 +124,6 @@ describe("findMentionsBrokenByDeletion", () => {
         const result = await findMentionsBrokenByDeletion([A, B], PROJECT);
 
         expect(result).toEqual([{ notion_id: C, notion_name: "Pile", broken_target_ids: [A, B] }]);
-        expect(mockPrisma.notionLink.findMany).not.toHaveBeenCalled();
     });
 
     it("ne fait aucune requête sans notion supprimée", async () => {
