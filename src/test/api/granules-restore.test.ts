@@ -26,7 +26,6 @@ const { mockPrisma, helpers, links, cache, trash } = vi.hoisted(() => {
             renumberParagraphsAfterUpdate: vi.fn(), renumberNotionsAfterUpdate: vi.fn(),
         },
         links: {
-            syncNotionLinks: vi.fn(),
             getNotionMentions: vi.fn(),
             notionIdsUnderGranule: vi.fn(),
             findMentionsBrokenByDeletion: vi.fn(),
@@ -184,16 +183,10 @@ describe("POST /granules/[id] — restaurer une notion supprimée", () => {
         });
     });
 
-    it("retire la copie de la corbeille, reconstruit l'index des mentions et invalide le cache", async () => {
+    it("retire la copie de la corbeille et invalide le cache", async () => {
         await post();
         expect(trash.removeFromTrash).toHaveBeenCalledWith(NOTION);
-        expect(links.syncNotionLinks).toHaveBeenCalledWith(NOTION, MY_PROJECT, "<p>pile</p>");
         expect(cache.invalidateProjectStructure).toHaveBeenCalledWith("demo");
-    });
-
-    it("réussit même si l'index des mentions ne peut pas être reconstruit", async () => {
-        links.syncNotionLinks.mockRejectedValueOnce(new Error("mongo"));
-        expect((await post()).status).toBe(201);
     });
 
     it("efface d'abord les copies expirées, sans échouer si cet effacement échoue", async () => {
@@ -275,12 +268,6 @@ describe("POST /granules/[id] — restaurer une partie avec sa descendance", () 
                 }] },
             },
         });
-    });
-
-    it("reconstruit l'index des mentions de chaque notion restaurée", async () => {
-        await post(PART);
-        expect(links.syncNotionLinks).toHaveBeenCalledTimes(2);
-        expect(links.syncNotionLinks).toHaveBeenCalledWith(NOTION_2, MY_PROJECT, `<p>${MENTION}</p>`);
     });
 
     it("vérifie les identifiants de tout le contenu, pas seulement celui de la partie", async () => {
