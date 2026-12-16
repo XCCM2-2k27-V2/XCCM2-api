@@ -10,6 +10,7 @@ import {
     unauthorizedResponse,
 } from "@/utils/api-response";
 import { HfInference } from "@huggingface/inference";
+import { enforceAiRateLimit } from "@/lib/rateLimit";
 import { getExerciseMaxPoints } from "@/lib/analytics/scoring";
 import {
     collectGranuleIds,
@@ -325,6 +326,11 @@ export async function GET(request: NextRequest) {
     }
 }
 
+/** Vrai si la correction par l'IA est configurée (sinon aucun appel au modèle, donc pas de limite). */
+function hasAiGradingKey(): boolean {
+    return Boolean(process.env.HUGGINGFACE_API_KEY || process.env.HUGGING_FACE_API_KEY || process.env.HF_API_TOKEN);
+}
+
 /**
  * Proposition de note par l'IA (Hugging Face, comme aujourd'hui ; à brancher sur le point
  * d'accès unique src/lib/ai/provider.ts quand il existera, module P5).
@@ -489,7 +495,9 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
-                // Sinon : l'IA évalue le sens, pas les mots
+                // Sinon : l'IA évalue le sens, pas les mots (appel au modèle : limite de débit)
+                const limitedQro = hasAiGradingKey() ? await enforceAiRateLimit(userId, "grading") : null;
+                if (limitedQro) return limitedQro;
                 const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
@@ -537,6 +545,8 @@ export async function POST(request: NextRequest) {
                     break;
                 }
 
+                const limitedQroa = hasAiGradingKey() ? await enforceAiRateLimit(userId, "grading") : null;
+                if (limitedQroa) return limitedQroa;
                 const proposal = await proposeAiGrade({ question: params.question || exercise.title, expected: expectedContext, answer: studentAnswer, maxPoints });
                 if (inClassroom) {
                     forcePending = true;
@@ -572,6 +582,9 @@ export async function POST(request: NextRequest) {
                     feedback = "💻 Mode Démo : Votre code a été soumis. L'évaluation IA n'est pas configurée.";
                     break;
                 }
+
+                const limitedCode = await enforceAiRateLimit(userId, "grading");
+                if (limitedCode) return limitedCode;
 
                 try {
                     const hf = new HfInference(apiKey);

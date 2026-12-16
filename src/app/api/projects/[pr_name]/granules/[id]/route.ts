@@ -22,8 +22,10 @@ import {
     successResponse,
     errorResponse,
     notFoundResponse,
+    forbiddenResponse,
     serverErrorResponse,
 } from "@/utils/api-response";
+import { sanitizeRichHtml } from "@/utils/sanitize-html";
 import {
     renumberPartsAfterDelete,
     renumberChaptersAfterDelete,
@@ -114,7 +116,14 @@ async function getGranuleProjectId(granule: Granule): Promise<string | null> {
 type GranuleAccess =
     | { status: "no-project" }
     | { status: "no-granule" }
+    | { status: "read-only" }
     | { status: "ok"; project: { pr_id: string }; granule: Granule };
+
+/** Message renvoyé à un invité en lecture seule (rôle VIEWER) qui tente une modification. */
+const READ_ONLY_MESSAGE = "Vous avez un accès en lecture seule à ce projet : vous ne pouvez pas le modifier.";
+
+/** Champs HTML d'un granule, assainis avant enregistrement (faille XSS stockée sinon). */
+const HTML_FIELDS = ["part_intro", "chapter_intro", "para_intro", "notion_content"] as const;
 
 /**
  * Contrôle d'accès commun à GET, PATCH et DELETE : le granule doit exister et
@@ -122,7 +131,12 @@ type GranuleAccess =
  * invité accepté (plusieurs projets homonymes peuvent être accessibles).
  * Un granule d'un autre projet est traité comme inexistant, pour ne rien révéler.
  */
-async function resolveGranuleAccess(pr_name: string, id: string, userId: string): Promise<GranuleAccess> {
+async function resolveGranuleAccess(
+    pr_name: string,
+    id: string,
+    userId: string,
+    { write = false }: { write?: boolean } = {}
+): Promise<GranuleAccess> {
     const projects = await prisma.project.findMany({
         where: {
             pr_name,
@@ -131,7 +145,11 @@ async function resolveGranuleAccess(pr_name: string, id: string, userId: string)
                 { invitations: { some: { guest_id: userId, invitation_state: "Accepted" } } }
             ]
         },
-        select: { pr_id: true },
+        select: {
+            pr_id: true,
+            owner_id: true,
+            invitations: { where: { guest_id: userId, invitation_state: "Accepted" }, select: { role: true } },
+        },
     });
     if (projects.length === 0) return { status: "no-project" };
     if (!OBJECT_ID.test(id)) return { status: "no-granule" };
@@ -141,7 +159,13 @@ async function resolveGranuleAccess(pr_name: string, id: string, userId: string)
 
     const granuleProjectId = await getGranuleProjectId(granule);
     const project = projects.find((p) => p.pr_id === granuleProjectId);
-    return project ? { status: "ok", project, granule } : { status: "no-granule" };
+    if (!project) return { status: "no-granule" };
+    // Modification : refusée à un invité en lecture seule (le front le bloque aussi,
+    // mais seul le serveur peut le garantir).
+    if (write && project.owner_id !== userId && project.invitations.every((i) => i.role === "VIEWER")) {
+        return { status: "read-only" };
+    }
+    return { status: "ok", project: { pr_id: project.pr_id }, granule };
 }
 
 /**
@@ -178,7 +202,7 @@ export async function GET(request: NextRequest, context: RouteParams) {
 
         const access = await resolveGranuleAccess(pr_name, id, userId);
         if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
-        if (access.status === "no-granule" || access.granule.type !== "notion") {
+        if (access.status !== "ok" || access.granule.type !== "notion") {
             return notFoundResponse("Notion non trouvée");
         }
         const { project, granule } = access;
@@ -234,12 +258,18 @@ export async function PATCH(request: NextRequest, context: RouteParams) {
         const pr_name = decodeURIComponent(encodedPrName).trim();
 
         // Accès : le granule doit appartenir à un projet accessible de ce nom
-        const access = await resolveGranuleAccess(pr_name, id, userId);
+        const access = await resolveGranuleAccess(pr_name, id, userId, { write: true });
         if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
         if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+        if (access.status === "read-only") return forbiddenResponse(READ_ONLY_MESSAGE);
         const { project, granule } = access;
 
         const body = await request.json();
+        // Assainissement du HTML avant enregistrement : c'est le chemin d'enregistrement
+        // de l'éditeur, il doit être protégé comme les routes par nom (validation.ts).
+        for (const field of HTML_FIELDS) {
+            if (typeof body[field] === "string") body[field] = sanitizeRichHtml(body[field]);
+        }
 
         // Objectifs d'apprentissage (P6) : liste complète, uniquement sur une partie ou un chapitre
         let objectives: { id: string; label: string }[] | undefined;
@@ -470,9 +500,10 @@ export async function DELETE(request: NextRequest, context: RouteParams) {
 /** Suppression proprement dite, seule opération en cours sur cet élément. */
 async function deleteGranule(pr_name: string, id: string, userId: string) {
     // Accès : le granule doit appartenir à un projet accessible de ce nom
-    const access = await resolveGranuleAccess(pr_name, id, userId);
+    const access = await resolveGranuleAccess(pr_name, id, userId, { write: true });
     if (access.status === "no-project") return notFoundResponse("Projet non trouvé");
     if (access.status === "no-granule") return notFoundResponse("Granule non trouvé");
+    if (access.status === "read-only") return forbiddenResponse(READ_ONLY_MESSAGE);
     const { project, granule } = access;
 
     // Avant la suppression : notions qui mentionnent ce qui va disparaître.
@@ -810,7 +841,7 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
         select: {
             pr_id: true,
             owner_id: true,
-            invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true } },
+            invitations: { where: { invitation_state: "Accepted" }, select: { guest_id: true, role: true } },
         },
     });
     if (projects.length === 0) return notFoundResponse("Projet non trouvé");
@@ -821,6 +852,11 @@ async function restoreGranule(pr_name: string, id: string, userId: string) {
     const trashed = await findInTrash(id);
     const project = projects.find((p) => p.pr_id === trashed?.project_id);
     if (!trashed || !project) return notFoundResponse("Aucune suppression à annuler pour cet élément");
+    // Restaurer modifie le projet : refusé à un invité en lecture seule.
+    if (project.owner_id !== userId
+        && project.invitations.filter((i) => i.guest_id === userId).every((i) => i.role === "VIEWER")) {
+        return forbiddenResponse(READ_ONLY_MESSAGE);
+    }
 
     const parsed = restoreSchema.safeParse({ type: trashed.type, granule: trashed.granule });
     if (!parsed.success || rootIdOf(parsed.data) !== id) {

@@ -67,13 +67,13 @@ describe("POST /api/auth/login", () => {
     });
 
     it("retourne 429 quand le rate limit est atteint", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 900 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: false, remaining: 0, resetInSeconds: 900, unavailable: false });
         const res = await POST(makeRequest({ email: "user@test.io", password: "Password123!" }));
         expect(res.status).toBe(429);
     });
 
     it("retourne 422 pour un email invalide (Zod)", async () => {
-        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 4, resetInSeconds: 900 });
+        vi.mocked(rateLimit).mockResolvedValue({ allowed: true, remaining: 4, resetInSeconds: 900, unavailable: false });
         const res = await POST(makeRequest({ email: "not-an-email", password: "Password123!" }));
         expect(res.status).toBe(422);
     });
