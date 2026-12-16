@@ -11,6 +11,7 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { cacheService } from "@/services/cache-service";
+import { sanitizeRichContent } from "@/lib/sanitize-rich-content";
 import {
     successResponse,
     errorResponse,
@@ -134,7 +135,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                     part_id: part.part_id,
                     part_title: part.part_title,
                     part_number: part.part_number,
-                    part_intro: part.part_intro ?? null,
+                    part_intro: part.part_intro ? sanitizeRichContent(part.part_intro) : null,
                     parent_pr: project.pr_id,
                     owner_id: userId,
                 },
@@ -146,7 +147,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                         chapter_id: chapter.chapter_id,
                         chapter_title: chapter.chapter_title,
                         chapter_number: chapter.chapter_number,
-                        chapter_intro: chapter.chapter_intro ?? null,
+                        chapter_intro: chapter.chapter_intro ? sanitizeRichContent(chapter.chapter_intro) : null,
                         parent_part: part.part_id,
                         owner_id: userId,
                     },
@@ -158,7 +159,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                             para_id: para.para_id,
                             para_name: para.para_name,
                             para_number: para.para_number,
-                            para_intro: para.para_intro ?? null,
+                            para_intro: para.para_intro ? sanitizeRichContent(para.para_intro) : null,
                             parent_chapter: chapter.chapter_id,
                             owner_id: userId,
                         },
@@ -170,7 +171,7 @@ export async function POST(request: NextRequest, context: RouteParams) {
                                 notion_id: notion.notion_id,
                                 notion_name: notion.notion_name,
                                 notion_number: notion.notion_number,
-                                notion_content: notion.notion_content,
+                                notion_content: sanitizeRichContent(notion.notion_content),
                                 parent_para: para.para_id,
                                 owner_id: userId,
                             },
