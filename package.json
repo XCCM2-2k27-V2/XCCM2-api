@@ -20,6 +20,7 @@
     "postinstall": "prisma generate",
     "eval:ia": "tsx scripts/eval-assistant.ts",
     "reindex:ia": "tsx scripts/reindex-passages.ts",
+    "repair:ydoc": "tsx scripts/repair-ydoc.ts",
     "minio:init": "node scripts/init-minio.mjs"
   },
   "dependencies": {
