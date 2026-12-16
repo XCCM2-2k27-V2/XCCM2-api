@@ -480,6 +480,57 @@ const DiagramBlock = Node.create({
     },
 });
 
+/**
+ * Mention d'une notion (graphe de connaissances) — miroir du client. Sans ce nœud, la
+ * mention deviendrait un lien ordinaire et perdrait la notion visée (data-reference-id).
+ */
+const NotionMention = Node.create({
+    name: 'notionMention',
+    group: 'inline',
+    inline: true,
+    atom: true,
+
+    addAttributes() {
+        return {
+            notionId: {
+                default: null,
+                parseHTML: (element: HTMLElement) => element.getAttribute('data-reference-id'),
+                renderHTML: (attributes: Record<string, any>) => ({ 'data-reference-id': attributes.notionId }),
+            },
+            label: {
+                default: '',
+                parseHTML: (element: HTMLElement) => element.textContent?.trim() ?? '',
+                rendered: false,
+            },
+        };
+    },
+
+    parseHTML() {
+        return [
+            {
+                tag: 'a[data-type="notion-mention"]',
+                // Une ancre sans cible ne peut pas devenir une mention : on garde son texte.
+                getAttrs: (element: HTMLElement) => (element.getAttribute('data-reference-id') ? null : false),
+            },
+        ];
+    },
+
+    renderHTML({ node, HTMLAttributes }) {
+        return [
+            'a',
+            mergeAttributes(
+                {
+                    'data-type': 'notion-mention',
+                    href: `#${node.attrs.notionId}`,
+                    class: 'notion-mention-link',
+                },
+                HTMLAttributes,
+            ),
+            node.attrs.label,
+        ];
+    },
+});
+
 /** Image avec légende (figure/figcaption) — miroir du client. */
 const CustomImage = Image.extend({
     parseHTML() {
@@ -593,10 +644,14 @@ const Indentation = Extension.create({
 /**
  * Extensions serveur. Volontairement sans NodeViews ni commandes.
  * Les paquets Tiptap 3 embarquent Link/Underline dans StarterKit.
+ *
+ * Ne jamais y mettre un nœud ou une marque que l'éditeur n'a pas : en ouvrant le document
+ * collaboratif, l'éditeur SUPPRIME tout ce que son schéma ne connaît pas. D'où Link
+ * désactivé : l'éditeur n'a pas de liens, leur texte est gardé.
  */
 export function getServerExtensions(): Extensions {
     return [
-        StarterKit,
+        StarterKit.configure({ link: false }),
         TextStyle,
         Color,
         FontFamily,
@@ -622,6 +677,7 @@ export function getServerExtensions(): Extensions {
         DiscoveryHint,
         CodeRunnerBlock,
         DiagramBlock,
+        NotionMention,
     ];
 }
 
