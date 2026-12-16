@@ -19,7 +19,8 @@
     "test:coverage": "vitest run --coverage",
     "postinstall": "prisma generate",
     "eval:ia": "tsx scripts/eval-assistant.ts",
-    "reindex:ia": "tsx scripts/reindex-passages.ts"
+    "reindex:ia": "tsx scripts/reindex-passages.ts",
+    "minio:init": "node scripts/init-minio.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.66",

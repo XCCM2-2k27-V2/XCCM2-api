@@ -12,7 +12,7 @@ vi.mock("@/lib/rateLimit", () => ({
     rateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 2 }),
     getClientIp: vi.fn().mockReturnValue("127.0.0.1"),
 }));
-vi.mock("@/lib/storage", () => ({ saveProfilePicture: vi.fn() }));
+vi.mock("@/lib/storage", () => ({ saveProfilePicture: vi.fn(), UnsupportedImageError: class extends Error {} }));
 
 import prisma from "@/lib/prisma";
 import { rateLimit } from "@/lib/rateLimit";

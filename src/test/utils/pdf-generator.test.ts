@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { generatePrintableHTML } from '@/utils/pdf-generator';
 
 const RICH_HTML = `
@@ -84,4 +84,30 @@ describe('generatePrintableHTML', () => {
         expect(html).toContain('.media-export');
         expect(html).toContain('.embed-export');
     });
+});
+
+describe("getBrowserLaunchOptions", () => {
+    const saved = process.env.PUPPETEER_EXECUTABLE_PATH;
+    afterEach(() => {
+        if (saved === undefined) delete process.env.PUPPETEER_EXECUTABLE_PATH;
+        else process.env.PUPPETEER_EXECUTABLE_PATH = saved;
+    });
+
+    it("utilise le navigateur indiqué par PUPPETEER_EXECUTABLE_PATH", async () => {
+        process.env.PUPPETEER_EXECUTABLE_PATH = "/opt/chrome/chrome";
+        const { getBrowserLaunchOptions } = await import("@/utils/pdf-generator");
+        await expect(getBrowserLaunchOptions()).resolves.toMatchObject({ executablePath: "/opt/chrome/chrome" });
+    });
+
+    it.runIf(process.platform === "linux" && process.arch === "x64")(
+        "sous Linux, utilise le Chromium du projet (en local aussi, pas seulement en production)",
+        async () => {
+            delete process.env.PUPPETEER_EXECUTABLE_PATH;
+            delete process.env.CHROME_PATH;
+            const { getBrowserLaunchOptions } = await import("@/utils/pdf-generator");
+            const options = await getBrowserLaunchOptions();
+            expect(typeof options.executablePath).toBe("string");
+            expect(options.executablePath).toBeTruthy();
+        }
+    );
 });
