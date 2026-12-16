@@ -147,47 +147,75 @@ async function classroomExerciseIds(classroomId: string): Promise<string[]> {
     return exercises.map((e) => e.id);
 }
 
+type ExerciseLocation = {
+    project_id: string | null;
+    part_id: string | null;
+    chapter_id: string | null;
+    para_id: string | null;
+    notion_id: string | null;
+};
+
+const CLASSROOM_SELECT = { id: true, teacher_id: true, pass_threshold: true } as const;
+
 /**
- * Classe dans laquelle l'étudiant fait cet exercice quand le client ne l'indique pas
- * (lecteur public, bibliothèque…) : une classe où il est inscrit et dont un cours contient
- * l'exercice. Sans cela, une QRO/QROA d'un élève inscrit serait notée directement par l'IA
- * et compterait dans les statistiques de la classe sans validation de l'enseignant.
- * Plusieurs classes possibles : la plus récemment rejointe.
+ * Cours (projet) d'un exercice : `project_id` quand il est renseigné (cas de l'éditeur),
+ * sinon remonté depuis son granule en une requête.
  */
-async function inferClassroom(studentId: string, exerciseId: string): Promise<ClassroomContext | null> {
-    const enrollments = await prisma.enrollment.findMany({
-        where: { student_id: studentId },
-        orderBy: { enrolled_at: "desc" },
-        select: { classroom: { select: { id: true, teacher_id: true, pass_threshold: true } } },
-    });
-    for (const { classroom } of enrollments) {
-        if (classroom && classroom.teacher_id !== studentId && (await classroomExerciseIds(classroom.id)).includes(exerciseId)) {
-            return classroom;
-        }
+async function exerciseProjectId(ex: ExerciseLocation): Promise<string | null> {
+    if (ex.project_id) return ex.project_id;
+    if (ex.part_id) {
+        return (await prisma.part.findUnique({ where: { part_id: ex.part_id }, select: { parent_pr: true } }))?.parent_pr ?? null;
+    }
+    if (ex.chapter_id) {
+        return (await prisma.chapter.findUnique({ where: { chapter_id: ex.chapter_id }, select: { part: { select: { parent_pr: true } } } }))?.part?.parent_pr ?? null;
+    }
+    if (ex.para_id) {
+        return (await prisma.paragraph.findUnique({ where: { para_id: ex.para_id }, select: { chapter: { select: { part: { select: { parent_pr: true } } } } } }))?.chapter?.part?.parent_pr ?? null;
+    }
+    if (ex.notion_id) {
+        return (await prisma.notion.findUnique({ where: { notion_id: ex.notion_id }, select: { paragraph: { select: { chapter: { select: { part: { select: { parent_pr: true } } } } } } } }))?.paragraph?.chapter?.part?.parent_pr ?? null;
     }
     return null;
 }
 
 /**
- * Classe de lecture d'un cours quand le client ne l'indique pas : une classe où l'étudiant est
- * inscrit et qui contient ce projet (la plus récente). Le seuil de réussite appliqué est alors le
- * même dans le lecteur public et dans le lecteur de classe.
+ * Classes de l'étudiant qui contiennent ce cours, la plus récemment rejointe d'abord :
+ * une seule requête (liens classe ↔ cours dont la classe compte l'étudiant parmi ses inscrits).
  */
-async function inferClassroomForProject(studentId: string, projectId: string): Promise<ClassroomContext | null> {
-    const enrollments = await prisma.enrollment.findMany({
-        where: { student_id: studentId },
-        orderBy: { enrolled_at: "desc" },
-        select: { classroom: { select: { id: true, teacher_id: true, pass_threshold: true } } },
+async function studentClassroomsForProject(studentId: string, projectId: string): Promise<ClassroomContext[]> {
+    const links = await prisma.classroomProject.findMany({
+        where: { project_id: projectId, classroom: { enrollments: { some: { student_id: studentId } } } },
+        select: { classroom: { select: { ...CLASSROOM_SELECT, enrollments: { where: { student_id: studentId }, select: { enrolled_at: true } } } } },
     });
-    for (const { classroom } of enrollments) {
-        if (!classroom || classroom.teacher_id === studentId) continue;
-        const link = await prisma.classroomProject.findFirst({
-            where: { classroom_id: classroom.id, project_id: projectId },
-            select: { id: true },
-        });
-        if (link) return classroom;
-    }
-    return null;
+    return links
+        .map((l) => l.classroom)
+        .filter((c) => c && c.teacher_id !== studentId)
+        .sort((a, b) => (b.enrollments[0]?.enrolled_at?.getTime() ?? 0) - (a.enrollments[0]?.enrolled_at?.getTime() ?? 0))
+        .map(({ enrollments, ...c }) => { void enrollments; return c; });
+}
+
+/**
+ * Classe dans laquelle l'étudiant fait cet exercice quand le client ne l'indique pas
+ * (lecteur public, bibliothèque…). Sans cela, une QRO/QROA d'un élève inscrit serait notée
+ * directement par l'IA et compterait dans les statistiques sans validation de l'enseignant.
+ * Plusieurs classes partagent le cours : la plus récemment rejointe. La copie y est ensuite
+ * rattachée explicitement (SubmissionReview) : elle n'apparaît que dans cette classe.
+ */
+async function inferClassroom(studentId: string, exercise: ExerciseLocation): Promise<ClassroomContext | null> {
+    const projectId = await exerciseProjectId(exercise);
+    return projectId ? (await studentClassroomsForProject(studentId, projectId))[0] ?? null : null;
+}
+
+/** Classe de lecture d'un cours quand le client ne l'indique pas (même seuil dans les deux lecteurs). */
+async function inferClassroomForProject(studentId: string, projectId: string): Promise<ClassroomContext | null> {
+    return (await studentClassroomsForProject(studentId, projectId))[0] ?? null;
+}
+
+/** L'exercice fait-il partie d'un cours de la classe ? (une requête, au lieu de relire l'arbre de la classe) */
+async function classroomContainsExercise(classroomId: string, exercise: ExerciseLocation): Promise<boolean> {
+    const projectId = await exerciseProjectId(exercise);
+    if (!projectId) return false;
+    return !!(await prisma.classroomProject.findFirst({ where: { classroom_id: classroomId, project_id: projectId }, select: { id: true } }));
 }
 
 async function isEnrolled(studentId: string, classroomId: string): Promise<boolean> {
@@ -355,7 +383,13 @@ export async function GET(request: NextRequest) {
         // Sans classe indiquée : celle de l'étudiant qui contient ce cours (ou cet exercice), pour que
         // « réussi » et le déblocage de la suite soient les mêmes dans les deux lecteurs
         if (!classroom && projectId && projectExercises) classroom = await inferClassroomForProject(userId, projectId);
-        else if (!classroom && exerciseId) classroom = await inferClassroom(userId, exerciseId);
+        else if (!classroom && exerciseId) {
+            const location = await prisma.exercise.findUnique({
+                where: { id: exerciseId },
+                select: { project_id: true, part_id: true, chapter_id: true, para_id: true, notion_id: true },
+            });
+            if (location) classroom = await inferClassroom(userId, location);
+        }
         const threshold = classroom?.pass_threshold ?? null;
         const reviews = await reviewsBySubmission(submissions.map((s) => s.id));
         const data: Record<string, unknown> = {
@@ -450,13 +484,13 @@ export async function POST(request: NextRequest) {
             if (!found) return notFoundResponse("Classe non trouvée");
             if (found.teacher_id !== userId) {
                 if (!(await isEnrolled(userId, found.id))) return forbiddenResponse("Vous n'êtes pas inscrit à cette classe");
-                if (!(await classroomExerciseIds(found.id)).includes(exercise.id)) {
+                if (!(await classroomContainsExercise(found.id, exercise))) {
                     return notFoundResponse("Cet exercice ne fait pas partie des cours de la classe");
                 }
                 classroom = found;
             }
         } else {
-            classroom = await inferClassroom(userId, exercise.id);
+            classroom = await inferClassroom(userId, exercise);
         }
         const inClassroom = classroom !== null;
 
@@ -672,8 +706,10 @@ FORMAT JSON STRICT :
                 }
             });
 
-            // En classe, une copie en attente garde sa classe et la proposition de l'IA pour l'enseignant
-            if (status === "PENDING_REVIEW" && classroom) {
+            // En classe, toute copie est rattachée explicitement à SA classe (indiquée ou déduite),
+            // qu'elle soit notée automatiquement ou en attente : la file de correction, la révision
+            // et la validation ne dépendent plus des inscriptions de l'élève au moment de la lecture.
+            if (classroom) {
                 await tx.submissionReview.create({
                     data: {
                         submission_id: created.id,
@@ -733,6 +769,10 @@ const reviewSchema = z.object({
     score: z.number().min(0, "La note ne peut pas être négative").optional(),
     feedback: z.string().trim().max(5000).nullable().optional(),
     reason: z.string().trim().max(500).optional(),
+    // État de la copie vu par l'enseignant (facultatif) : refus 409 s'il a changé entre-temps
+    // (autre onglet, autre enseignant, double clic)
+    expected_status: z.enum(["AUTO_GRADED", "PENDING_REVIEW", "GRADED"]).optional(),
+    expected_score: z.number().nullable().optional(),
 }).refine((d) => d.accept_ai === true || d.score !== undefined, {
     message: "Indiquez une note (score) ou validez la proposition de l'IA (accept_ai)",
     path: ["score"],
@@ -765,7 +805,7 @@ export async function PATCH(request: NextRequest) {
 
         const submission = await prisma.submission.findUnique({
             where: { id: input.submission_id },
-            include: { exercise: { select: { id: true, title: true, type: true, settings: true } } },
+            include: { exercise: { select: { id: true, title: true, type: true, settings: true, project_id: true, part_id: true, chapter_id: true, para_id: true, notion_id: true } } },
         });
         if (!submission) return notFoundResponse("Soumission non trouvée");
         const review = await prisma.submissionReview.findUnique({ where: { submission_id: submission.id } });
@@ -786,7 +826,7 @@ export async function PATCH(request: NextRequest) {
 
         if (!review) {
             const belongs = (await isEnrolled(submission.student_id, classroom.id))
-                && (await classroomExerciseIds(classroom.id)).includes(submission.exercise_id);
+                && (await classroomContainsExercise(classroom.id, submission.exercise));
             if (!belongs) return notFoundResponse("Soumission non trouvée dans cette classe");
         }
 
@@ -822,6 +862,12 @@ export async function PATCH(request: NextRequest) {
         const isRevision = previousStatus !== "PENDING_REVIEW";
         const now = new Date();
 
+        const CONFLICT_MESSAGE = "Cette copie vient d'être corrigée ou modifiée : rechargez-la avant de la noter";
+        if ((input.expected_status !== undefined && input.expected_status !== previousStatus)
+            || (input.expected_score !== undefined && input.expected_score !== submission.score)) {
+            return errorResponse(CONFLICT_MESSAGE, undefined, 409);
+        }
+
 
         // Historique : la note remplacée est conservée dans la correction
         const previous = {
@@ -832,30 +878,69 @@ export async function PATCH(request: NextRequest) {
             changed_at: now,
             reason: input.reason ?? null,
         };
-        // Note et historique écrits ensemble : l'historique ne peut pas manquer une note
-        const [updated, savedReview] = await prisma.$transaction([
-            prisma.submission.update({
-                where: { id: submission.id },
-                data: { score, feedback, status: "GRADED" },
-            }),
-            prisma.submissionReview.upsert({
-                where: { submission_id: submission.id },
-                create: {
-                    submission_id: submission.id,
-                    classroom_id: classroom.id,
-                    reviewed_by: userId,
-                    reviewed_at: now,
-                    grade_history: [previous],
-                },
-                update: {
-                    reviewed_by: userId,
-                    reviewed_at: now,
-                    grade_history: { push: previous },
-                },
-            }),
-        ]);
-
+        // Note et historique écrits ensemble, à partir de l'état relu DANS la transaction :
+        // une double validation (double clic, deux onglets) ne crée ni doublon d'historique,
+        // ni seconde notification, ni erreur 500.
+        class ConflictError extends Error {}
+        let outcome: { updated: typeof submission; savedReview: ReviewInfo | null; changed: boolean };
         try {
+            outcome = await prisma.$transaction(async (tx) => {
+                const fresh = await tx.submission.findUnique({
+                    where: { id: submission.id },
+                    select: { score: true, feedback: true, status: true },
+                });
+                if (!fresh) throw new ConflictError();
+                const freshStatus = fresh.status ?? (fresh.score === null ? "PENDING_REVIEW" : "AUTO_GRADED");
+                // La copie a changé depuis sa lecture par cette requête : une autre requête l'a notée
+                if (fresh.score !== submission.score || freshStatus !== previousStatus) throw new ConflictError();
+
+                // Même note, même commentaire, déjà validée : rien à enregistrer (requête répétée)
+                if (freshStatus === "GRADED" && fresh.score === score && (fresh.feedback ?? null) === feedback) {
+                    const current = await tx.submissionReview.findUnique({ where: { submission_id: submission.id } });
+                    return { updated: submission, savedReview: current, changed: false };
+                }
+
+                // Écriture conditionnelle : seulement si la note est toujours celle relue
+                const written = await tx.submission.updateMany({
+                    where: { id: submission.id, score: fresh.score },
+                    data: { score, feedback, status: "GRADED" },
+                });
+                if (written.count !== 1) throw new ConflictError();
+
+                const savedReview = await tx.submissionReview.upsert({
+                    where: { submission_id: submission.id },
+                    create: {
+                        submission_id: submission.id,
+                        classroom_id: classroom.id,
+                        reviewed_by: userId,
+                        reviewed_at: now,
+                        grade_history: [previous],
+                    },
+                    update: {
+                        reviewed_by: userId,
+                        reviewed_at: now,
+                        grade_history: { push: previous },
+                    },
+                });
+                const updated = await tx.submission.findUnique({
+                    where: { id: submission.id },
+                    include: { exercise: { select: { id: true, title: true, type: true, settings: true, project_id: true, part_id: true, chapter_id: true, para_id: true, notion_id: true } } },
+                });
+                if (!updated) throw new ConflictError();
+                return { updated, savedReview, changed: true };
+            });
+        } catch (error) {
+            // Conflit d'écriture entre deux transactions simultanées (P2034) ou création
+            // concurrente de la même correction (P2002) : même réponse que le conflit détecté
+            const code = (error as { code?: string })?.code;
+            if (error instanceof ConflictError || code === "P2034" || code === "P2002") {
+                return errorResponse(CONFLICT_MESSAGE, undefined, 409);
+            }
+            throw error;
+        }
+        const { updated, savedReview, changed } = outcome;
+
+        if (changed) try {
             await prisma.notification.create({
                 data: {
                     user_id: submission.student_id,
@@ -870,12 +955,14 @@ export async function PATCH(request: NextRequest) {
             console.error("Notification de note non envoyée:", e);
         }
 
-        return successResponse(isRevision ? "Note révisée" : "Note validée", {
+        return successResponse(!changed ? "Note inchangée" : isRevision ? "Note révisée" : "Note validée", {
             submission: {
                 ...withReview(updated, savedReview),
                 ...gradingFields(updated, submission.exercise.settings, classroom.pass_threshold),
             },
             revision: isRevision,
+            // Requête répétée sans changement : ni historique ni notification
+            unchanged: !changed,
         });
     } catch (error) {
         console.error("Erreur validation de note:", error);

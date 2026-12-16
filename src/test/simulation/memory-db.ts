@@ -20,7 +20,9 @@ const PRIMARY_KEY: Record<string, string> = {
 /** Relations suivies par select / include : [modèle cible, champ local, champ cible, liste ?] */
 const RELATIONS: Record<string, Record<string, [string, string, string, boolean]>> = {
     submission: { exercise: ["exercise", "exercise_id", "id", false], student: ["user", "student_id", "user_id", false] },
-    classroomProject: { project: ["project", "project_id", "pr_id", false] },
+    classroomProject: { project: ["project", "project_id", "pr_id", false], classroom: ["classroom", "classroom_id", "id", false] },
+    classroom: { enrollments: ["enrollment", "id", "classroom_id", true] },
+    notion: { paragraph: ["paragraph", "parent_para", "para_id", false] },
     enrollment: { classroom: ["classroom", "classroom_id", "id", false] },
     project: { parts: ["part", "pr_id", "parent_pr", true] },
     part: { chapters: ["chapter", "part_id", "parent_part", true] },
@@ -53,7 +55,29 @@ function matchValue(value: any, cond: any): boolean {
     return value === cond;
 }
 
-function matches(row: Row, where: Row | undefined): boolean {
+/** Base courante, pour suivre les relations dans les filtres (classroom: { enrollments: { some } }). */
+let currentDb: MemoryDb | null = null;
+const bindDb = (db: MemoryDb) => { currentDb = db; };
+
+function matchRelation(model: string, row: Row, key: string, cond: Row): boolean {
+    const [target, localKey, targetKey, many] = RELATIONS[model][key];
+    const related = currentDb!.table(target).filter((r) => r[targetKey] === row[localKey]);
+    if (!many) return related.length > 0 && matches(related[0], cond, target);
+    if ("some" in cond) return related.some((r) => matches(r, cond.some, target));
+    if ("every" in cond) return related.every((r) => matches(r, cond.every, target));
+    if ("none" in cond) return !related.some((r) => matches(r, cond.none, target));
+    return false;
+}
+
+function matches(row: Row, where: Row | undefined, model?: string): boolean {
+    if (where && model) {
+        for (const [key, cond] of Object.entries(where)) {
+            if (RELATIONS[model]?.[key] && cond && typeof cond === "object" && !(key in row)) {
+                if (!matchRelation(model, row, key, cond as Row)) return false;
+            }
+        }
+        where = Object.fromEntries(Object.entries(where).filter(([key]) => !(RELATIONS[model]?.[key] && !(key in row))));
+    }
     if (!where) return true;
     return Object.entries(where).every(([key, cond]) => {
         if (key === "OR") return (cond as Row[]).some((w) => matches(row, w));
@@ -89,7 +113,7 @@ export class MemoryDb {
             const found = this.table(target).filter((r) => r[targetKey] === row[localKey]);
             const nested = sub === true ? {} : sub;
             if (many) {
-                const list = found.filter((r) => matches(r, nested.where));
+                const list = found.filter((r) => matches(r, nested.where, target));
                 return list.map((r) => this.shape(target, r, nested));
             }
             return found[0] ? this.shape(target, found[0], nested) : null;
@@ -121,26 +145,32 @@ export class MemoryDb {
 
     /** Client imitant l'API de Prisma, modèle par modèle. */
     client(): any {
+        bindDb(this);
         const model = (name: string) => ({
             findUnique: async (args: Row) => {
-                const row = this.table(name).find((r) => matches(r, args.where));
+                const row = this.table(name).find((r) => matches(r, args.where, name));
                 return row ? this.shape(name, row, args) : null;
             },
             findFirst: async (args: Row = {}) => {
-                const row = this.sort(this.table(name).filter((r) => matches(r, args.where)), args.orderBy)[0];
+                const row = this.sort(this.table(name).filter((r) => matches(r, args.where, name)), args.orderBy)[0];
                 return row ? this.shape(name, row, args) : null;
             },
             findMany: async (args: Row = {}) =>
-                this.sort(this.table(name).filter((r) => matches(r, args.where)), args.orderBy).map((r) => this.shape(name, r, args)),
-            count: async (args: Row = {}) => this.table(name).filter((r) => matches(r, args.where)).length,
+                this.sort(this.table(name).filter((r) => matches(r, args.where, name)), args.orderBy).map((r) => this.shape(name, r, args)),
+            count: async (args: Row = {}) => this.table(name).filter((r) => matches(r, args.where, name)).length,
             create: async (args: Row) => this.shape(name, this.insert(name, args.data), args),
+            updateMany: async (args: Row) => {
+                const rows = this.table(name).filter((r) => matches(r, args.where, name));
+                for (const row of rows) Object.assign(row, args.data);
+                return { count: rows.length };
+            },
             upsert: async (args: Row) => {
-                const row = this.table(name).find((r) => matches(r, args.where));
+                const row = this.table(name).find((r) => matches(r, args.where, name));
                 if (!row) return this.shape(name, this.insert(name, args.create), args);
                 return model(name).update({ where: args.where, data: args.update, select: args.select, include: args.include });
             },
             update: async (args: Row) => {
-                const row = this.table(name).find((r) => matches(r, args.where));
+                const row = this.table(name).find((r) => matches(r, args.where, name));
                 if (!row) throw new Error(`${name} introuvable`);
                 for (const [key, value] of Object.entries(args.data)) {
                     if (value && typeof value === "object" && "push" in (value as Row)) {
