@@ -635,6 +635,54 @@ export function generatePrintableHTML(project: ProjectForExport, layout: ExportL
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">${css}</head><body>${bodyContent}</body></html>`;
 }
 
+/** Emplacements habituels de Chrome / Chromium quand le Chromium du projet ne peut pas servir. */
+const SYSTEM_BROWSERS: Record<string, string[]> = {
+    darwin: [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ],
+    win32: [
+        "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    ],
+    // Linux hors x64 (ARM) : pas de Chromium du projet, navigateur du système.
+    linux: ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"],
+};
+
+/**
+ * Choisit le navigateur qui fabrique le PDF (puppeteer-core n'en fournit aucun) :
+ *  1. PUPPETEER_EXECUTABLE_PATH ou CHROME_PATH s'ils sont définis ;
+ *  2. sous Linux x64 (Vercel, serveur, PC des développeurs) : le Chromium livré avec le
+ *     projet (@sparticuz/chromium), sans rien installer ;
+ *  3. sinon (macOS, Windows) : un Chrome, Chromium ou Edge installé à son emplacement habituel.
+ * Avant, le Chromium du projet n'était utilisé qu'en production : en local, la
+ * publication en PDF échouait faute de navigateur.
+ */
+export async function getBrowserLaunchOptions(): Promise<Record<string, unknown>> {
+    const explicit = (process.env.PUPPETEER_EXECUTABLE_PATH || process.env.CHROME_PATH)?.trim();
+    if (explicit) {
+        return { headless: true, executablePath: explicit, args: ["--no-sandbox", "--disable-setuid-sandbox"] };
+    }
+    if (process.platform === "linux" && process.arch === "x64") {
+        return {
+            args: chromium.args,
+            defaultViewport: chromium.defaultViewport,
+            executablePath: await chromium.executablePath(),
+            headless: true,
+        };
+    }
+    const { existsSync } = await import("fs");
+    const found = (SYSTEM_BROWSERS[process.platform] || []).find((p) => existsSync(p));
+    if (!found) {
+        throw new Error(
+            "Could not find Chrome : installez Google Chrome ou indiquez son chemin dans PUPPETEER_EXECUTABLE_PATH."
+        );
+    }
+    return { headless: true, executablePath: found, args: ["--no-sandbox", "--disable-setuid-sandbox"] };
+}
+
 /**
  * Génère un document PDF à partir d'un projet en utilisant Puppeteer.
  * @param project - Projet avec toute sa structure.
@@ -649,24 +697,7 @@ export async function generatePDF(project: ProjectForExport, layout: ExportLayou
         try {
             console.log("🚀 Lancement de Puppeteer pour la génération PDF...");
 
-            const isVercel = process.env.VERCEL === '1' || process.env.NODE_ENV === 'production';
-
-            let launchOptions: any = {
-                headless: true,
-                args: ['--no-sandbox', '--disable-setuid-sandbox'],
-            };
-
-            if (isVercel) {
-                console.log("🛠️ Configuration spécifique Vercel/Production détectée");
-                launchOptions = {
-                    args: chromium.args,
-                    defaultViewport: chromium.defaultViewport,
-                    executablePath: await chromium.executablePath(),
-                    headless: chromium.headless,
-                    ignoreHTTPSErrors: true,
-                };
-            }
-
+            const launchOptions = await getBrowserLaunchOptions();
             browser = await puppeteer.launch(launchOptions);
             const page = await browser.newPage();
 
@@ -688,13 +719,11 @@ export async function generatePDF(project: ProjectForExport, layout: ExportLayou
             console.error("❌ Erreur lors de la génération PDF:", error);
 
             let detailedError = error.message;
-            if (error.message.includes("Could not find Chrome")) {
-                detailedError = "Navigateur non trouvé. ";
-                if (process.env.VERCEL) {
-                    detailedError += "Erreur de configuration sur Vercel (@sparticuz/chromium).";
-                } else {
-                    detailedError += "En local, assurez-vous d'avoir Chrome installé ou configurez PUPPETEER_EXECUTABLE_PATH.";
-                }
+            if (/Could not find Chrome|executablePath|Failed to launch/i.test(error.message)) {
+                detailedError =
+                    "Navigateur introuvable pour fabriquer le PDF. Sous Linux, le Chromium du projet " +
+                    "(@sparticuz/chromium) est utilisé ; ailleurs, installez Google Chrome ou indiquez son " +
+                    "chemin dans PUPPETEER_EXECUTABLE_PATH. Détail : " + error.message;
             }
 
             stream.emit('error', new Error(`Erreur Génération PDF: ${detailedError}`));

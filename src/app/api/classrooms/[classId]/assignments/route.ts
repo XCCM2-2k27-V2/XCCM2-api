@@ -105,13 +105,13 @@ import { FRONT_PAGES, withQuery } from "@/lib/routes";
 // ─── GET /api/classrooms/[classId]/assignments ───────────────────────────────
 export async function GET(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         const classroom = await prisma.classroom.findUnique({
             where: { id: classId },
@@ -156,13 +156,13 @@ export async function GET(
 // ─── POST /api/classrooms/[classId]/assignments ──────────────────────────────
 export async function POST(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         const classroom = await prisma.classroom.findUnique({
             where: { id: classId },

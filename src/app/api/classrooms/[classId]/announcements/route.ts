@@ -80,13 +80,13 @@ import { FRONT_PAGES } from "@/lib/routes";
 // Returns all announcements for the class (teachers + enrolled students)
 export async function GET(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         // Check user is member of this class (teacher or student)
         const classroom = await prisma.classroom.findUnique({
@@ -130,13 +130,13 @@ export async function GET(
 // Creates an announcement (teacher only) and notifies all enrolled students
 export async function POST(
     request: NextRequest,
-    { params }: { params: { classId: string } }
+    { params }: { params: Promise<{ classId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
         if (!userId) return errorResponse("Utilisateur non authentifié", undefined, 401);
 
-        const { classId } = params;
+        const { classId } = await params;
 
         // Only the teacher can post announcements
         const classroom = await prisma.classroom.findUnique({
