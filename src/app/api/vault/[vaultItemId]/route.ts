@@ -10,6 +10,10 @@ import {
     serverErrorResponse,
 } from "@/utils/api-response";
 
+type RouteParams = {
+    params: Promise<{ vaultItemId: string }>;
+};
+
 /**
  * Handler DELETE pour supprimer un élément du coffre-fort
  */

@@ -24,8 +24,8 @@ function makeJpegBuffer(): Buffer {
     return Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, ...Array(100).fill(0)]);
 }
 
-function makeExeBuffer(): Buffer {
-    return Buffer.from([0x4D, 0x5A, ...Array(100).fill(0)]);
+function makeExeBuffer(): Uint8Array<ArrayBuffer> {
+    return new Uint8Array([0x4D, 0x5A, ...Array(100).fill(0)]);
 }
 
 async function makeFormDataRequest(file: File, userId = "u1") {

@@ -1,3 +1,11 @@
+import { NextRequest } from "next/server";
+import prisma from "@/lib/prisma";
+import {
+    successResponse,
+    errorResponse,
+    serverErrorResponse,
+} from "@/utils/api-response";
+
 /**
  * @openapi
  * /api/user/projects/{projectId}/analytics:
@@ -19,11 +27,11 @@
  */
 export async function GET(
     request: NextRequest,
-    { params }: { params: { projectId: string } }
+    { params }: { params: Promise<{ projectId: string }> }
 ) {
     try {
         const userId = request.headers.get("x-user-id");
-        const { projectId } = params;
+        const { projectId } = await params;
 
         if (!userId) {
             return errorResponse("Non authentifié", undefined, 401);
