@@ -1,11 +1,17 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { successResponse, errorResponse, notFoundResponse, serverErrorResponse } from "@/utils/api-response";
 import { loadClassAnalyticsData } from "@/lib/analytics/load-class-data";
 import { buildAlertNotifications, detectDropoutRisks, sendAlertNotifications } from "@/lib/analytics/dropout";
 
 type RouteParams = { params: Promise<{ classId: string }> };
 
-async function loadForTeacher(request: NextRequest, context: RouteParams) {
+type ClassData = NonNullable<Awaited<ReturnType<typeof loadClassAnalyticsData>>>;
+
+/** Données de la classe pour son professeur, ou la réponse d'erreur à renvoyer. */
+async function loadForTeacher(
+    request: NextRequest,
+    context: RouteParams
+): Promise<{ error: NextResponse } | { classId: string; data: ClassData }> {
     const userId = request.headers.get("x-user-id");
     if (!userId) return { error: errorResponse("Utilisateur non authentifié", undefined, 401) };
     const { classId } = await context.params;
