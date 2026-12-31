@@ -59,6 +59,24 @@ describe("courriels dans la langue du destinataire", () => {
         expect(mail.html).toContain("The XCCM2 team");
     });
 
+    it("message à l'équipe : envoyé à l'équipe, pas au visiteur", async () => {
+        process.env.CONTACT_TEAM_EMAIL = "equipe@xccm.test";
+        try {
+            await sendContactToTeam("visiteur@b.c", "Ada", "Sujet", "Bonjour");
+            const mail = lastMail() as ReturnType<typeof lastMail> & { replyTo: string };
+            expect(mail.to).toBe("equipe@xccm.test");
+            expect(mail.replyTo).toBe("visiteur@b.c");
+        } finally {
+            delete process.env.CONTACT_TEAM_EMAIL;
+        }
+    });
+
+    it("message à l'équipe : sans CONTACT_TEAM_EMAIL, va à la boîte SMTP de l'application", async () => {
+        delete process.env.CONTACT_TEAM_EMAIL;
+        await sendContactToTeam("visiteur@b.c", "Ada", "Sujet", "Bonjour");
+        expect(lastMail().to).toBe("u");
+    });
+
     it("message à l'équipe : contenu saisi échappé", async () => {
         await sendContactToTeam("a@b.c", "Ada", "Sujet", "<script>alert(1)</script>");
         expect(lastMail().html).not.toContain("<script>");
