@@ -21,6 +21,19 @@ const FROM_EMAIL =
     "noreply@example.com";
 
 /**
+ * Adresse qui reçoit les messages du formulaire de contact.
+ * CONTACT_TEAM_EMAIL si elle est définie, sinon la boîte SMTP de l'application
+ * (SMTP_USER, obligatoire pour envoyer). Lue à chaque envoi.
+ */
+export function getContactTeamEmail(): string {
+    const team = process.env.CONTACT_TEAM_EMAIL?.trim() || process.env.SMTP_USER?.trim();
+    if (!team) {
+        throw new Error("Adresse de l'équipe introuvable : définir CONTACT_TEAM_EMAIL (ou SMTP_USER).");
+    }
+    return team;
+}
+
+/**
  * Instance du transporteur Nodemailer (créée à la première utilisation)
  */
 let transporter: Transporter | null = null;
@@ -145,7 +158,8 @@ export async function sendContactConfirmation(
 }
 
 /**
- * Envoie un email à l'équipe technique avec les détails du contact
+ * Envoie un email à l'équipe (getContactTeamEmail) avec les détails du contact.
+ * « Répondre à » est l'adresse du visiteur : l'équipe lui répond directement.
  * @param email - Email du visiteur
  * @param name - Nom du visiteur
  * @param subject - Sujet du message
@@ -163,7 +177,7 @@ export async function sendContactToTeam(
 
         await transporter.sendMail({
             from: FROM_EMAIL,
-            to: email,
+            to: getContactTeamEmail(),
             replyTo: email,
             subject: `[CONTACT] ${subject} - De: ${name} (${email})`,
             html: `
